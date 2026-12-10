@@ -9,25 +9,23 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install devkitPro
-        uses: devkitPro/pacman@v1
-        with:
-          packages: >-
-            switch-dev
-            switch-sdl2
-            switch-sdl2_ttf
-
-      - name: Build NRO
+      - name: Install SDL2 dependencies
         run: |
-          make
+          dkp-pacman -Sy --noconfirm switch-sdl2 switch-sdl2_ttf
+
+      - name: Build
+        run: make
 
       - name: Upload NRO
         uses: actions/upload-artifact@v4
         with:
           name: chessnx-nro
           path: chessnx.nro
+
