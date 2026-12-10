@@ -1,0 +1,33 @@
+
+name: Build ChessNX
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install devkitPro
+        uses: devkitPro/pacman@v1
+        with:
+          packages: >-
+            switch-dev
+            switch-sdl2
+            switch-sdl2_ttf
+
+      - name: Build NRO
+        run: |
+          make
+
+      - name: Upload NRO
+        uses: actions/upload-artifact@v4
+        with:
+          name: chessnx-nro
+          path: chessnx.nro
