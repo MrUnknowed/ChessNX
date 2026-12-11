@@ -1,5 +1,6 @@
-// Chess NX - chess.com-style chess for homebrew Switch (.nro), V1
-// libnx + SDL2 + SDL2_ttf. Also builds on PC (for testing) without __SWITCH__.
+// Chess NX V2 - chess.com-style chess for homebrew Switch (.nro)
+// libnx + SDL2 + SDL2_ttf. Also builds on PC (without __SWITCH__) for testing.
+// Piece art: Lichess "cburnett" set by Colin M.L. Burnett (GPLv2+).
 
 #include <SDL.h>
 #include <SDL_ttf.h>
@@ -12,37 +13,45 @@
 #include <string>
 #include <vector>
 #include "chess.hpp"
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#include "stb_image.h"
+#include "pieces_data.h"
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
 
 static const int W = 1280, H = 720;
-static const int SQ = 80, BX = 64, BY = 40;
-static const int PX = 736, PW = 504;
+static const int SQ = 72, BX = 96, BY = 72;      // board: 8*72 = 576 px
+static const int PX = 712, PW = 536;             // right panel
 
 static SDL_Renderer* R = nullptr;
-static TTF_Font *fBig = nullptr, *fMid = nullptr, *fSml = nullptr, *fTiny = nullptr, *fBtn = nullptr;
+static TTF_Font *fTitle = nullptr, *fBig = nullptr, *fMid = nullptr, *fSml = nullptr, *fTiny = nullptr, *fBtn = nullptr;
 
-static const SDL_Color C_BG    = {38, 36, 33, 255};
-static const SDL_Color C_PANEL = {49, 46, 43, 255};
-static const SDL_Color C_TEXT  = {240, 240, 238, 255};
-static const SDL_Color C_DIM   = {160, 158, 154, 255};
-static const SDL_Color C_LIGHT = {238, 238, 210, 255};
-static const SDL_Color C_DARK  = {118, 150, 86, 255};
-static const SDL_Color C_BTN   = {83, 80, 77, 255};
-static const SDL_Color C_GREEN = {129, 182, 76, 255};
+typedef SDL_Color Col;
+static const Col C_TEXT   = {245, 245, 243, 255};
+static const Col C_DIM    = {152, 150, 146, 255};
+static const Col C_CARD   = {38, 36, 33, 255};
+static const Col C_CARD2  = {49, 46, 43, 255};
+static const Col C_LINE   = {64, 61, 57, 255};
+static const Col C_GREEN  = {129, 182, 76, 255};
+static const Col C_GREEND = {84, 124, 48, 255};
+static const Col C_AMBER  = {246, 190, 70, 255};
+static const Col C_RED    = {226, 88, 80, 255};
+static const Col C_BLUE   = {70, 160, 255, 255};
 
 // ------------------------------------------------------------------ drawing helpers
 
-static void setC(SDL_Color c, int a = -1) { SDL_SetRenderDrawColor(R, c.r, c.g, c.b, a < 0 ? c.a : a); }
+static void setC(Col c, int a = -1) { SDL_SetRenderDrawColor(R, c.r, c.g, c.b, a < 0 ? c.a : a); }
 
-static void fillRect(int x, int y, int w, int h, SDL_Color c, int a = -1) {
+static void fillRect(float x, float y, float w, float h, Col c, int a = -1) {
     setC(c, a);
-    SDL_Rect r = {x, y, w, h};
-    SDL_RenderFillRect(R, &r);
+    SDL_FRect r = {x, y, w, h};
+    SDL_RenderFillRectF(R, &r);
 }
 
-static void addTri(std::vector<SDL_Vertex>& v, SDL_FPoint a, SDL_FPoint b, SDL_FPoint c, SDL_Color col) {
+static void addTri(std::vector<SDL_Vertex>& v, SDL_FPoint a, SDL_FPoint b, SDL_FPoint c, Col col) {
     SDL_Vertex t[3];
     t[0].position = a; t[1].position = b; t[2].position = c;
     for (int i = 0; i < 3; i++) { t[i].color = col; t[i].tex_coord = {0, 0}; v.push_back(t[i]); }
@@ -53,9 +62,9 @@ static void flushTris(std::vector<SDL_Vertex>& v) {
     v.clear();
 }
 
-static void fillCircle(float cx, float cy, float r, SDL_Color col, int a = -1) {
+static void fillCircle(float cx, float cy, float r, Col col, int a = -1) {
     if (a >= 0) col.a = (Uint8)a;
-    const int N = 40;
+    const int N = 36;
     std::vector<SDL_Vertex> v;
     v.reserve(N * 3);
     for (int i = 0; i < N; i++) {
@@ -65,37 +74,63 @@ static void fillCircle(float cx, float cy, float r, SDL_Color col, int a = -1) {
     flushTris(v);
 }
 
-static void ringCircle(float cx, float cy, float r, float th, SDL_Color col, int a = -1) {
+static void arcStroke(float cx, float cy, float r, float a0, float a1, float th, Col col, int a = -1) {
     if (a >= 0) col.a = (Uint8)a;
-    const int N = 48;
+    const int N = 40;
     std::vector<SDL_Vertex> v;
     for (int i = 0; i < N; i++) {
-        float a0 = 6.2831853f * i / N, a1 = 6.2831853f * (i + 1) / N;
-        SDL_FPoint o0 = {cx + r * cosf(a0), cy + r * sinf(a0)}, o1 = {cx + r * cosf(a1), cy + r * sinf(a1)};
-        SDL_FPoint i0 = {cx + (r - th) * cosf(a0), cy + (r - th) * sinf(a0)};
-        SDL_FPoint i1 = {cx + (r - th) * cosf(a1), cy + (r - th) * sinf(a1)};
+        float t0 = a0 + (a1 - a0) * i / N, t1 = a0 + (a1 - a0) * (i + 1) / N;
+        SDL_FPoint o0 = {cx + r * cosf(t0), cy + r * sinf(t0)}, o1 = {cx + r * cosf(t1), cy + r * sinf(t1)};
+        SDL_FPoint i0 = {cx + (r - th) * cosf(t0), cy + (r - th) * sinf(t0)};
+        SDL_FPoint i1 = {cx + (r - th) * cosf(t1), cy + (r - th) * sinf(t1)};
         addTri(v, o0, o1, i0, col);
         addTri(v, o1, i1, i0, col);
     }
     flushTris(v);
 }
 
-static void roundRect(int x, int y, int w, int h, int r, SDL_Color c) {
-    fillRect(x + r, y, w - 2 * r, h, c);
-    fillRect(x, y + r, r, h - 2 * r, c);
-    fillRect(x + w - r, y + r, r, h - 2 * r, c);
-    fillCircle(x + r, y + r, r, c);
-    fillCircle(x + w - r, y + r, r, c);
-    fillCircle(x + r, y + h - r, r, c);
-    fillCircle(x + w - r, y + h - r, r, c);
+static void ringCircle(float cx, float cy, float r, float th, Col col, int a = -1) {
+    arcStroke(cx, cy, r, 0, 6.2831853f, th, col, a);
 }
 
-static void drawArrow(float x0, float y0, float x1, float y1, SDL_Color col) {
+// rounded rectangle drawn as one convex fan (safe with translucent colours)
+static void roundRect(float x, float y, float w, float h, float r, Col c, int a = -1) {
+    if (a >= 0) c.a = (Uint8)a;
+    r = std::min(r, std::min(w, h) / 2);
+    std::vector<SDL_FPoint> pts;
+    const int N = 8;
+    auto corner = [&](float cx, float cy, float a0) {
+        for (int i = 0; i <= N; i++) { float t = a0 + 1.5707963f * i / N; pts.push_back({cx + r * cosf(t), cy + r * sinf(t)}); }
+    };
+    corner(x + w - r, y + r, -1.5707963f);
+    corner(x + w - r, y + h - r, 0);
+    corner(x + r, y + h - r, 1.5707963f);
+    corner(x + r, y + r, 3.1415926f);
+    SDL_FPoint ctr = {x + w / 2, y + h / 2};
+    std::vector<SDL_Vertex> v;
+    for (size_t i = 0; i < pts.size(); i++) addTri(v, ctr, pts[i], pts[(i + 1) % pts.size()], c);
+    flushTris(v);
+}
+
+static void softShadow(float x, float y, float w, float h, float r, int layers = 6) {
+    for (int i = layers; i >= 1; i--) roundRect(x - i * 2, y - i * 2 + 4, w + i * 4, h + i * 4, r + i * 2, {0, 0, 0, 255}, 10);
+}
+
+static void gradRect(float x, float y, float w, float h, Col top, Col bot) {
+    SDL_Vertex v[6];
+    SDL_FPoint p[4] = {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}};
+    Col cc[4] = {top, top, bot, bot};
+    int idx[6] = {0, 1, 2, 0, 2, 3};
+    for (int i = 0; i < 6; i++) { v[i].position = p[idx[i]]; v[i].color = cc[idx[i]]; v[i].tex_coord = {0, 0}; }
+    SDL_RenderGeometry(R, nullptr, v, 6, nullptr, 0);
+}
+
+static void drawArrow(float x0, float y0, float x1, float y1, Col col) {
     float dx = x1 - x0, dy = y1 - y0, len = sqrtf(dx * dx + dy * dy);
     if (len < 1) return;
     dx /= len; dy /= len;
     float nx = -dy, ny = dx;
-    const float sw = 8, hl = 34, hw = 24;
+    const float sw = 7, hl = 30, hw = 21;
     float bx = x1 - dx * hl, by = y1 - dy * hl;
     std::vector<SDL_Vertex> v;
     SDL_FPoint a = {x0 + nx * sw, y0 + ny * sw}, b = {x0 - nx * sw, y0 - ny * sw};
@@ -111,14 +146,14 @@ static void drawArrow(float x0, float y0, float x1, float y1, SDL_Color col) {
 struct TexEntry { SDL_Texture* t; int w, h; };
 static std::map<std::string, TexEntry> tcache;
 
-static int drawText(TTF_Font* f, const std::string& s, int x, int y, SDL_Color c, int align = 0) {
+static int drawText(TTF_Font* f, const std::string& s, int x, int y, Col c, int align = 0) {
     if (!f || s.empty()) return 0;
     char key[64];
     snprintf(key, sizeof key, "%p|%02x%02x%02x|", (void*)f, c.r, c.g, c.b);
     std::string k = std::string(key) + s;
     auto it = tcache.find(k);
     if (it == tcache.end()) {
-        if (tcache.size() > 300) {
+        if (tcache.size() > 400) {
             for (auto& e : tcache) SDL_DestroyTexture(e.second.t);
             tcache.clear();
         }
@@ -139,148 +174,122 @@ static int drawText(TTF_Font* f, const std::string& s, int x, int y, SDL_Color c
 }
 
 static int textH(TTF_Font* f) { return f ? TTF_FontHeight(f) : 0; }
-
-// ------------------------------------------------------------------ piece art (drawn with polygons, no assets needed)
-
-struct Shape { std::vector<SDL_FPoint> poly; float cx = 0, cy = 0, r = 0; bool circle = false; };
-
-static Shape sPoly(std::initializer_list<SDL_FPoint> p) { Shape s; s.poly = p; return s; }
-static Shape sRect(float x, float y, float w, float h) { return sPoly({{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}}); }
-static Shape sCirc(float x, float y, float r) { Shape s; s.circle = true; s.cx = x; s.cy = y; s.r = r; return s; }
-
-static std::vector<Shape> pieceShapes(int t) {
-    std::vector<Shape> s;
-    switch (t) {
-    case 1: // pawn
-        s.push_back(sCirc(.5f, .30f, .115f));
-        s.push_back(sPoly({{.44f, .38f}, {.56f, .38f}, {.66f, .70f}, {.34f, .70f}}));
-        s.push_back(sRect(.27f, .70f, .46f, .09f));
-        break;
-    case 2: // knight
-        s.push_back(sPoly({{.28f, .70f}, {.34f, .56f}, {.46f, .46f}, {.32f, .50f}, {.22f, .48f}, {.24f, .40f},
-                           {.34f, .28f}, {.42f, .15f}, {.50f, .25f}, {.62f, .29f}, {.72f, .48f}, {.74f, .70f}}));
-        s.push_back(sRect(.26f, .70f, .48f, .09f));
-        break;
-    case 3: // bishop
-        s.push_back(sCirc(.5f, .16f, .05f));
-        s.push_back(sPoly({{.50f, .21f}, {.61f, .34f}, {.62f, .46f}, {.56f, .56f}, {.61f, .70f},
-                           {.39f, .70f}, {.44f, .56f}, {.38f, .46f}, {.39f, .34f}}));
-        s.push_back(sRect(.27f, .70f, .46f, .09f));
-        break;
-    case 4: // rook
-        s.push_back(sRect(.30f, .17f, .10f, .15f));
-        s.push_back(sRect(.45f, .17f, .10f, .15f));
-        s.push_back(sRect(.60f, .17f, .10f, .15f));
-        s.push_back(sRect(.30f, .28f, .40f, .06f));
-        s.push_back(sPoly({{.36f, .33f}, {.64f, .33f}, {.68f, .70f}, {.32f, .70f}}));
-        s.push_back(sRect(.26f, .70f, .48f, .09f));
-        break;
-    case 5: // queen
-        s.push_back(sPoly({{.22f, .30f}, {.29f, .54f}, {.36f, .26f}, {.43f, .52f}, {.50f, .22f}, {.57f, .52f},
-                           {.64f, .26f}, {.71f, .54f}, {.78f, .30f}, {.72f, .70f}, {.28f, .70f}}));
-        s.push_back(sCirc(.22f, .28f, .04f)); s.push_back(sCirc(.36f, .23f, .04f));
-        s.push_back(sCirc(.50f, .19f, .04f)); s.push_back(sCirc(.64f, .23f, .04f));
-        s.push_back(sCirc(.78f, .28f, .04f));
-        s.push_back(sRect(.26f, .70f, .48f, .09f));
-        break;
-    case 6: // king
-        s.push_back(sRect(.465f, .10f, .07f, .26f));
-        s.push_back(sRect(.40f, .17f, .20f, .07f));
-        s.push_back(sPoly({{.37f, .36f}, {.63f, .36f}, {.71f, .70f}, {.29f, .70f}}));
-        s.push_back(sRect(.26f, .70f, .48f, .09f));
-        break;
-    }
-    return s;
+static int textW(TTF_Font* f, const std::string& s) {
+    int w = 0, h = 0;
+    if (f && !s.empty()) TTF_SizeUTF8(f, s.c_str(), &w, &h);
+    return w;
 }
 
-static float crs(SDL_FPoint a, SDL_FPoint b, SDL_FPoint c) { return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); }
+// ------------------------------------------------------------------ pieces (Lichess cburnett art, embedded PNGs)
 
-static void triangulate(const std::vector<SDL_FPoint>& p, std::vector<int>& out) {
-    int n = (int)p.size();
-    std::vector<int> idx(n);
-    for (int i = 0; i < n; i++) idx[i] = i;
-    float area = 0;
-    for (int i = 0; i < n; i++) { int j = (i + 1) % n; area += p[i].x * p[j].y - p[j].x * p[i].y; }
-    float sg = area > 0 ? 1.f : -1.f;
-    int guard = 0;
-    while (idx.size() > 3 && guard++ < 500) {
-        bool clipped = false;
-        int m = (int)idx.size();
-        for (int i = 0; i < m && !clipped; i++) {
-            int a = idx[(i + m - 1) % m], b = idx[i], c = idx[(i + 1) % m];
-            if (crs(p[a], p[b], p[c]) * sg <= 0) continue;
-            bool ear = true;
-            for (int k : idx) {
-                if (k == a || k == b || k == c) continue;
-                if (crs(p[a], p[b], p[k]) * sg >= 0 && crs(p[b], p[c], p[k]) * sg >= 0 && crs(p[c], p[a], p[k]) * sg >= 0) { ear = false; break; }
-            }
-            if (!ear) continue;
-            out.push_back(a); out.push_back(b); out.push_back(c);
-            idx.erase(idx.begin() + i);
-            clipped = true;
-        }
-        if (!clipped) break;
-    }
-    if (idx.size() == 3) { out.push_back(idx[0]); out.push_back(idx[1]); out.push_back(idx[2]); }
-}
-
-static void drawShapes(const std::vector<Shape>& shapes, float T, float ox, float oy, SDL_Color col) {
-    for (auto& s : shapes) {
-        if (s.circle) { fillCircle(s.cx * T + ox, s.cy * T + oy, s.r * T, col); continue; }
-        std::vector<SDL_FPoint> p;
-        for (auto& q : s.poly) p.push_back({q.x * T + ox, q.y * T + oy});
-        std::vector<int> tr;
-        triangulate(p, tr);
-        std::vector<SDL_Vertex> v;
-        for (size_t i = 0; i + 2 < tr.size(); i += 3) addTri(v, p[tr[i]], p[tr[i + 1]], p[tr[i + 2]], col);
-        flushTris(v);
-    }
-}
-
-static SDL_Texture* pieceTex[2][7]; // [0]=white [1]=black
+static SDL_Texture* pieceTex[2][7]; // [0]=white [1]=black, index 1..6 = P N B R Q K
 
 static void buildPieces() {
-    const int T = 160;
-    SDL_Color fillC[2] = {{250, 250, 250, 255}, {72, 72, 72, 255}};
-    SDL_Color lineC[2] = {{40, 40, 40, 255}, {12, 12, 12, 255}};
     for (int c = 0; c < 2; c++)
         for (int t = 1; t <= 6; t++) {
-            SDL_Texture* tex = SDL_CreateTexture(R, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, T, T);
+            const PieceBlob& pb = PIECE_BLOBS[c * 6 + (t - 1)];
+            int w = 0, h = 0, n = 0;
+            unsigned char* px = stbi_load_from_memory(pb.d, (int)pb.n, &w, &h, &n, 4);
+            if (!px) { pieceTex[c][t] = nullptr; continue; }
+            SDL_Texture* tex = SDL_CreateTexture(R, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+            SDL_UpdateTexture(tex, nullptr, px, w * 4);
             SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-            SDL_SetRenderTarget(R, tex);
-            SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
-            SDL_SetRenderDrawColor(R, 0, 0, 0, 0);
-            SDL_RenderClear(R);
-            SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
-            auto sh = pieceShapes(t);
-            for (int k = 0; k < 8; k++) {
-                float a = 6.2831853f * k / 8;
-                drawShapes(sh, (float)T, 3.2f * cosf(a), 3.2f * sinf(a), lineC[c]);
-            }
-            drawShapes(sh, (float)T, 0, 0, fillC[c]);
-            if (t == 2) fillCircle(.40f * T, .335f * T, .022f * T, lineC[c]); // knight eye
-            if (t == 3) { // bishop slit
-                std::vector<SDL_Vertex> v;
-                addTri(v, {.50f * T, .30f * T}, {.56f * T, .38f * T}, {.52f * T, .40f * T}, lineC[c]);
-                addTri(v, {.50f * T, .30f * T}, {.52f * T, .40f * T}, {.46f * T, .33f * T}, lineC[c]);
-                flushTris(v);
-            }
-            SDL_SetRenderTarget(R, nullptr);
+            stbi_image_free(px);
             pieceTex[c][t] = tex;
         }
 }
 
+static void drawPiece(int color, int type, float x, float y, float size, int alpha = 255, bool shadow = true) {
+    SDL_Texture* t = pieceTex[color][type];
+    if (!t) return;
+    SDL_FRect d = {x, y, size, size};
+    if (shadow) {
+        SDL_SetTextureColorMod(t, 0, 0, 0);
+        SDL_SetTextureAlphaMod(t, (Uint8)(alpha * 70 / 255));
+        SDL_FRect s = {x + size * 0.02f, y + size * 0.05f, size, size};
+        SDL_RenderCopyF(R, t, nullptr, &s);
+    }
+    SDL_SetTextureColorMod(t, 255, 255, 255);
+    SDL_SetTextureAlphaMod(t, (Uint8)alpha);
+    SDL_RenderCopyF(R, t, nullptr, &d);
+    SDL_SetTextureAlphaMod(t, 255);
+}
+
+// ------------------------------------------------------------------ bots
+
+struct Bot { const char* name; const char* tag; int elo; int depth, noise, rnd; Col col; };
+static const Bot BOTS[] = {
+    {"Bubbles", "Plays totally random",       100, 1, 900, 100, {255, 143, 171, 255}},
+    {"Pip",     "Just found the board",       200, 1, 800, 75,  {255, 183, 94, 255}},
+    {"Toby",    "Loves pushing pawns",        300, 1, 600, 50,  {246, 222, 96, 255}},
+    {"Nelson",  "Still learning the rules",   400, 1, 450, 30,  {170, 217, 112, 255}},
+    {"Lily",    "Plays fast, thinks later",   500, 1, 320, 15,  {104, 214, 170, 255}},
+    {"Omar",    "Knows a few openings",       600, 1, 200, 5,   {96, 200, 226, 255}},
+    {"Emma",    "Casual weekend player",      700, 2, 320, 0,   {110, 168, 255, 255}},
+    {"Diego",   "Loves cheap tricks",         800, 2, 220, 0,   {156, 140, 255, 255}},
+    {"Sofia",   "Spots simple tactics",       900, 2, 140, 0,   {205, 132, 245, 255}},
+    {"Max",     "School club regular",       1000, 3, 130, 0,   {255, 128, 204, 255}},
+    {"Ivan",    "Tough tactician",           1200, 3, 25,  0,   {255, 118, 108, 255}},
+    {"Vera",    "Calculates deeply",         1600, 4, 0,   0,   {233, 84, 84, 255}},
+};
+static const int NBOTS = 12;
+static const char* TIERS[3] = {"BEGINNER", "CASUAL", "SKILLED"};
+
+static void drawFace(float cx, float cy, float r, Col skin, int lvl) {
+    Col dark = {40, 38, 36, 255}, white = {255, 255, 255, 255};
+    fillCircle(cx, cy + r * 0.06f, r + 1.5f, {0, 0, 0, 255}, 70);
+    fillCircle(cx, cy, r, skin);
+    fillCircle(cx - r * 0.22f, cy - r * 0.34f, r * 0.58f, {255, 255, 255, 255}, 30);
+    float ex = r * 0.34f, ey = -r * 0.12f, er = r * 0.21f;
+    fillCircle(cx - ex, cy + ey, er, white);
+    fillCircle(cx + ex, cy + ey, er, white);
+    float lookL = 0, lookR = 0;
+    if (lvl < 3) { lookL = -er * 0.5f; lookR = er * 0.5f; }       // derpy eyes
+    else if (lvl < 6) { lookL = lookR = er * 0.3f; }
+    fillCircle(cx - ex + lookL, cy + ey, er * 0.52f, dark);
+    fillCircle(cx + ex + lookR, cy + ey, er * 0.52f, dark);
+    if (lvl >= 7) { // determined brows
+        float by = cy + ey - er * 1.5f;
+        std::vector<SDL_Vertex> v;
+        float s = (lvl >= 10) ? 0.4f : 0.2f;
+        addTri(v, {cx - ex - er * 1.1f, by - er * s}, {cx - ex + er * 1.1f, by + er * s * 0.2f}, {cx - ex - er * 1.1f, by + er * 0.35f}, dark);
+        addTri(v, {cx - ex + er * 1.1f, by + er * s * 0.2f}, {cx - ex + er * 1.1f, by + er * 0.5f}, {cx - ex - er * 1.1f, by + er * 0.35f}, dark);
+        addTri(v, {cx + ex + er * 1.1f, by - er * s}, {cx + ex - er * 1.1f, by + er * s * 0.2f}, {cx + ex + er * 1.1f, by + er * 0.35f}, dark);
+        addTri(v, {cx + ex - er * 1.1f, by + er * s * 0.2f}, {cx + ex - er * 1.1f, by + er * 0.5f}, {cx + ex + er * 1.1f, by + er * 0.35f}, dark);
+        flushTris(v);
+    }
+    float my = cy + r * 0.30f;
+    if (lvl <= 1) { fillCircle(cx, my + r * 0.08f, r * 0.17f, dark); fillCircle(cx, my + r * 0.12f, r * 0.10f, {232, 90, 100, 255}); }
+    else if (lvl <= 5) arcStroke(cx, my - r * 0.12f, r * 0.34f, 0.2f * 3.14159f, 0.8f * 3.14159f, r * 0.10f, dark);
+    else if (lvl <= 8) arcStroke(cx, my - r * 0.02f, r * 0.26f, 0.22f * 3.14159f, 0.7f * 3.14159f, r * 0.09f, dark);
+    else fillRect(cx - r * 0.2f, my + r * 0.02f, r * 0.4f, r * 0.09f, dark);
+    if (lvl >= 10) { // glasses
+        ringCircle(cx - ex, cy + ey, er * 1.55f, 2.2f, dark);
+        ringCircle(cx + ex, cy + ey, er * 1.55f, 2.2f, dark);
+        fillRect(cx - ex + er * 1.5f, cy + ey - 1.2f, 2 * ex - er * 3.0f, 2.4f, dark);
+    }
+}
+
+static void drawAvatar(float cx, float cy, float r, int bi) { drawFace(cx, cy, r, BOTS[bi].col, bi); }
+
+// ------------------------------------------------------------------ themes
+
+struct Theme { const char* name; Col light, dark; };
+static const Theme THEMES[] = {
+    {"Classic",  {240, 240, 240, 255}, {96, 96, 100, 255}},
+    {"Green",    {238, 238, 210, 255}, {118, 150, 86, 255}},
+    {"Ocean",    {222, 227, 230, 255}, {140, 162, 173, 255}},
+    {"Walnut",   {240, 217, 181, 255}, {181, 136, 99, 255}},
+};
+static const int NTHEMES = 4;
+static int themeIdx = 0;
+
 // ------------------------------------------------------------------ game state
 
-struct Bot { const char* name; const char* tag; int elo; int depth; int noise; SDL_Color col; };
-static const Bot BOTS[] = {
-    {"Nelson", "Just learned how the pieces move", 400, 1, 380, {236, 156, 86, 255}},
-    {"Emma",   "Casual player, falls for traps",   800, 2, 150, {120, 190, 120, 255}},
-    {"Max",    "Plays for the school club",       1200, 3, 45,  {96, 160, 220, 255}},
-    {"Ivan",   "Tough tactician",                 1600, 4, 0,   {200, 90, 90, 255}},
-};
-static const int NBOTS = 4;
-static int botIdx = 1;
+enum Screen { S_MENU, S_GAME };
+static Screen screen = S_MENU;
+static int menuSel = 6;
+static int botIdx = 6;
 
 struct Game {
     std::vector<Pos> hist;
@@ -303,6 +312,15 @@ static int cursorSq = 52;
 static bool showCursor = false;
 static bool flipped = false;
 static bool running = true;
+
+// promotion popup
+static bool promoOpen = false;
+static std::vector<Move> promoMoves; // ordered Q R B N
+static int promoSel = 0;
+
+// move animation
+struct Anim { bool on = false; int from = 0, to = 0; Uint32 t0 = 0; };
+static Anim anim;
 
 static const Pos& cur() { return G.hist.back(); }
 
@@ -342,7 +360,7 @@ static std::string toSan(const Pos& p, const Move& m) {
             if (cap) s += 'x';
         }
         s += sqName(m.to);
-        if (m.promo) s += "=Q";
+        if (m.promo) { s += '='; s += "PNBRQK"[m.promo - 1]; }
     }
     Pos n = makeMove(p, m);
     if (inCheck(n)) {
@@ -384,7 +402,7 @@ static void updateResult() {
     if (cnt >= 3) { G.result = 3; G.reason = "Threefold repetition"; }
 }
 
-static void clearSel() { selSq = -1; selMoves.clear(); }
+static void clearSel() { selSq = -1; selMoves.clear(); promoOpen = false; promoMoves.clear(); }
 
 static void newGame() {
     G.hist.clear(); G.mv.clear(); G.san.clear(); G.hm.clear();
@@ -394,6 +412,7 @@ static void newGame() {
     flipped = !G.humanWhite;
     clearSel();
     hintValid = false;
+    anim.on = false;
     cursorSq = G.humanWhite ? 52 : 12;
     updateResult();
 }
@@ -410,6 +429,7 @@ static void playMove(const Move& m) {
     G.gen++;
     clearSel();
     hintValid = false;
+    anim.on = true; anim.from = m.from; anim.to = m.to; anim.t0 = SDL_GetTicks();
     updateResult();
 }
 
@@ -429,6 +449,7 @@ static void undo() {
     G.gen++;
     clearSel();
     hintValid = false;
+    anim.on = false;
     updateResult();
 }
 
@@ -439,7 +460,7 @@ struct Job {
     int kind = 0; // 0 = bot move, 1 = hint
     int gen = 0;
     Pos pos;
-    int depth = 1, noise = 0;
+    int depth = 1, noise = 0, rnd = 0;
     Move res = {0, 0, 0};
     SDL_atomic_t done;
     SDL_Thread* th = nullptr;
@@ -449,14 +470,14 @@ static Job J;
 
 static int jobMain(void* p) {
     Job* j = (Job*)p;
-    j->res = bestMove(j->pos, j->depth, j->noise);
+    j->res = bestMove(j->pos, j->depth, j->noise, j->rnd);
     SDL_AtomicSet(&j->done, 1);
     return 0;
 }
 
-static void startJob(int kind, int depth, int noise) {
+static void startJob(int kind, int depth, int noise, int rnd) {
     J.active = true; J.kind = kind; J.gen = G.gen; J.pos = cur();
-    J.depth = depth; J.noise = noise;
+    J.depth = depth; J.noise = noise; J.rnd = rnd;
     SDL_AtomicSet(&J.done, 0);
     J.start = SDL_GetTicks();
     J.th = SDL_CreateThreadWithStackSize(jobMain, "think", 1 << 20, &J);
@@ -465,7 +486,7 @@ static void startJob(int kind, int depth, int noise) {
 
 static void updateJobs() {
     if (J.active && SDL_AtomicGet(&J.done)) {
-        Uint32 minMs = (J.kind == 0) ? 450 : 0;
+        Uint32 minMs = (J.kind == 0) ? 550 : 0;
         if (SDL_GetTicks() - J.start >= minMs) {
             if (J.th) SDL_WaitThread(J.th, nullptr);
             J.th = nullptr;
@@ -476,57 +497,42 @@ static void updateJobs() {
             }
         }
     }
-    if (!J.active && botTurn()) startJob(0, BOTS[botIdx].depth, BOTS[botIdx].noise);
+    if (screen == S_GAME && !J.active && botTurn()) {
+        const Bot& b = BOTS[botIdx];
+        startJob(0, b.depth, b.noise, b.rnd);
+    }
 }
 
 static void requestHint() {
-    if (!humanTurn() || J.active) return;
+    if (screen != S_GAME || !humanTurn() || J.active || promoOpen) return;
     clearSel();
-    startJob(1, 4, 0);
+    startJob(1, 4, 0, 0);
 }
 
-// ------------------------------------------------------------------ input actions
+// ------------------------------------------------------------------ layout & buttons
 
-enum Btn { B_NEW, B_HINT, B_UNDO, B_SIDE, B_PREV, B_NEXT, B_COUNT };
+enum Btn { B_HINT, B_UNDO, B_NEW, B_MENU, M_WHITE, M_BLACK, M_THEME, M_PLAY, B_COUNT };
 static SDL_Rect btnRect[B_COUNT];
 
 static void layoutButtons() {
-    int bw = 118, gap = 12, y = 214, h = 54;
-    for (int i = 0; i < 4; i++) btnRect[i] = {PX + i * (bw + gap), y, bw, h};
-    btnRect[B_PREV] = {PX + PW - 100, 120, 44, 56};
-    btnRect[B_NEXT] = {PX + PW - 50, 120, 44, 56};
+    int bw = (PW - 48 - 36) / 4;
+    for (int i = 0; i < 4; i++) btnRect[i] = {PX + 24 + i * (bw + 12), 604, bw, 60};
+    btnRect[M_WHITE] = {196, 618, 118, 52};
+    btnRect[M_BLACK] = {322, 618, 118, 52};
+    btnRect[M_THEME] = {470, 618, 250, 52};
+    btnRect[M_PLAY]  = {930, 616, 290, 56};
 }
 
-static void pressButton(int b) {
-    switch (b) {
-    case B_NEW: newGame(); break;
-    case B_HINT: requestHint(); break;
-    case B_UNDO: undo(); break;
-    case B_SIDE: G.humanWhite = !G.humanWhite; newGame(); break;
-    case B_PREV: botIdx = (botIdx + NBOTS - 1) % NBOTS; break;
-    case B_NEXT: botIdx = (botIdx + 1) % NBOTS; break;
-    }
+static SDL_Rect cardRect(int i) {
+    int r = i / 4, c = i % 4;
+    const int cw = 276, ch = 120, gx = 18;
+    return {60 + c * (cw + gx), 126 + r * (ch + 50), cw, ch};
 }
 
-static void boardSelect(int sq) {
-    if (!humanTurn()) return;
-    int s = G.humanWhite ? 1 : -1;
-    if (selSq >= 0) {
-        for (auto& m : selMoves)
-            if (m.to == sq) { playMove(m); return; }
-    }
-    if (sq >= 0 && cur().b[sq] * s > 0) {
-        if (sq == selSq) { clearSel(); return; }
-        selSq = sq;
-        selMoves.clear();
-        std::vector<Move> all;
-        legalMoves(cur(), all);
-        for (auto& m : all) if (m.from == sq) selMoves.push_back(m);
-        if (selMoves.empty()) selSq = -1;
-    } else {
-        clearSel();
-    }
-}
+static SDL_Rect promoPanel() { return {BX + 56, BY + 192, 464, 192}; }
+static SDL_Rect promoBtn(int i) { SDL_Rect p = promoPanel(); return {p.x + 16 + i * 112, p.y + 56, 96, 96}; }
+
+static bool hit(const SDL_Rect& r, int x, int y) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
 
 static SDL_Rect sqRect(int sq) {
     int r = sq / 8, c = sq % 8;
@@ -541,19 +547,103 @@ static int sqAt(int x, int y) {
     return r * 8 + c;
 }
 
+static void startGame() {
+    botIdx = menuSel;
+    newGame();
+    screen = S_GAME;
+}
+
+static void toggleSide(bool white) { G.humanWhite = white; }
+
+static void pressButton(int b) {
+    switch (b) {
+    case B_HINT: requestHint(); break;
+    case B_UNDO: if (!J.active || J.kind != 1) undo(); break;
+    case B_NEW: newGame(); break;
+    case B_MENU: clearSel(); screen = S_MENU; menuSel = botIdx; break;
+    case M_WHITE: toggleSide(true); break;
+    case M_BLACK: toggleSide(false); break;
+    case M_THEME: themeIdx = (themeIdx + 1) % NTHEMES; break;
+    case M_PLAY: startGame(); break;
+    }
+}
+
+static void boardSelect(int sq) {
+    if (!humanTurn() || promoOpen) return;
+    int s = G.humanWhite ? 1 : -1;
+    if (selSq >= 0) {
+        std::vector<Move> hitMoves;
+        for (auto& m : selMoves) if (m.to == sq) hitMoves.push_back(m);
+        if (!hitMoves.empty()) {
+            if (hitMoves[0].promo) { // pawn reached the last rank: ask what to promote to
+                promoMoves.clear();
+                for (int pt : {5, 4, 3, 2})
+                    for (auto& m : hitMoves) if (m.promo == pt) promoMoves.push_back(m);
+                promoOpen = true; promoSel = 0;
+            } else playMove(hitMoves[0]);
+            return;
+        }
+    }
+    if (sq >= 0 && cur().b[sq] * s > 0) {
+        if (sq == selSq) { clearSel(); return; }
+        selSq = sq;
+        selMoves.clear();
+        std::vector<Move> all;
+        legalMoves(cur(), all);
+        for (auto& m : all) if (m.from == sq) selMoves.push_back(m);
+        if (selMoves.empty()) selSq = -1;
+    } else {
+        clearSel();
+    }
+}
+
 static void onTap(int x, int y) {
     showCursor = false;
-    for (int i = 0; i < B_COUNT; i++) {
-        const SDL_Rect& r = btnRect[i];
-        if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) { pressButton(i); return; }
+    if (screen == S_MENU) {
+        for (int i = 0; i < NBOTS; i++)
+            if (hit(cardRect(i), x, y)) { if (menuSel == i) startGame(); else menuSel = i; return; }
+        for (int b : {M_WHITE, M_BLACK, M_THEME, M_PLAY}) if (hit(btnRect[b], x, y)) { pressButton(b); return; }
+        return;
     }
+    if (promoOpen) {
+        for (int i = 0; i < (int)promoMoves.size(); i++)
+            if (hit(promoBtn(i), x, y)) { Move m = promoMoves[i]; playMove(m); return; }
+        if (!hit(promoPanel(), x, y)) { promoOpen = false; promoMoves.clear(); }
+        return;
+    }
+    for (int b : {B_HINT, B_UNDO, B_NEW, B_MENU}) if (hit(btnRect[b], x, y)) { pressButton(b); return; }
     int sq = sqAt(x, y);
     if (sq >= 0) boardSelect(sq);
 }
 
-enum Act { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_A, A_B, A_X, A_Y, A_L, A_R, A_PLUS, A_MINUS };
+enum Act { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_A, A_B, A_X, A_Y, A_L, A_R, A_ZL, A_ZR, A_PLUS, A_MINUS };
 
 static void doAct(int a) {
+    if (a == A_PLUS) { running = false; return; }
+    if (a == A_ZR) { themeIdx = (themeIdx + 1) % NTHEMES; return; }
+    if (screen == S_MENU) {
+        int r = menuSel / 4, c = menuSel % 4;
+        switch (a) {
+        case A_UP: r = std::max(0, r - 1); break;
+        case A_DOWN: r = std::min(2, r + 1); break;
+        case A_LEFT: c = std::max(0, c - 1); break;
+        case A_RIGHT: c = std::min(3, c + 1); break;
+        case A_A: startGame(); return;
+        case A_X: toggleSide(!G.humanWhite); return;
+        case A_Y: themeIdx = (themeIdx + 1) % NTHEMES; return;
+        default: return;
+        }
+        menuSel = r * 4 + c;
+        return;
+    }
+    if (promoOpen) {
+        int n = (int)promoMoves.size();
+        if (a == A_LEFT) promoSel = (promoSel + n - 1) % n;
+        else if (a == A_RIGHT) promoSel = (promoSel + 1) % n;
+        else if (a == A_A) { Move m = promoMoves[promoSel]; playMove(m); }
+        else if (a == A_B) { promoOpen = false; promoMoves.clear(); }
+        return;
+    }
     if (a <= A_RIGHT) {
         showCursor = true;
         int r = cursorSq / 8, c = cursorSq % 8;
@@ -569,19 +659,90 @@ static void doAct(int a) {
     switch (a) {
     case A_A: showCursor = true; boardSelect(cursorSq); break;
     case A_B: clearSel(); hintValid = false; break;
-    case A_X: undo(); break;
+    case A_X: pressButton(B_UNDO); break;
     case A_Y: requestHint(); break;
-    case A_L: pressButton(B_PREV); break;
-    case A_R: pressButton(B_NEXT); break;
     case A_MINUS: newGame(); break;
-    case A_PLUS: running = false; break;
+    case A_ZL: pressButton(B_MENU); break;
     }
 }
 
-// ------------------------------------------------------------------ rendering
+// ------------------------------------------------------------------ icons & buttons
+
+enum Icon { I_NONE, I_BULB, I_UNDO, I_PLUS, I_GRID, I_PLAY, I_THEME, I_WHITE, I_BLACK };
+
+static void drawIcon(int id, float cx, float cy, Col c) {
+    switch (id) {
+    case I_BULB:
+        fillCircle(cx, cy - 3, 7.5f, c);
+        fillRect(cx - 3.5f, cy + 4, 7, 3, c);
+        fillRect(cx - 2.5f, cy + 8, 5, 2, c);
+        break;
+    case I_UNDO: {
+        std::vector<SDL_Vertex> v;
+        addTri(v, {cx - 10, cy}, {cx - 1, cy - 8}, {cx - 1, cy + 8}, c);
+        flushTris(v);
+        fillRect(cx - 2, cy - 3, 12, 6, c);
+        break; }
+    case I_PLUS:
+        fillRect(cx - 8, cy - 2, 16, 4, c);
+        fillRect(cx - 2, cy - 8, 4, 16, c);
+        break;
+    case I_GRID:
+        for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) roundRect(cx - 9 + i * 10, cy - 9 + j * 10, 8, 8, 2, c);
+        break;
+    case I_PLAY: {
+        std::vector<SDL_Vertex> v;
+        addTri(v, {cx - 6, cy - 10}, {cx - 6, cy + 10}, {cx + 10, cy}, c);
+        flushTris(v);
+        break; }
+    case I_THEME:
+        for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++)
+            fillRect(cx - 10 + i * 10, cy - 10 + j * 10, 10, 10, ((i + j) & 1) ? THEMES[themeIdx].dark : THEMES[themeIdx].light);
+        break;
+    case I_WHITE:
+        fillCircle(cx, cy, 10, {20, 20, 20, 255});
+        fillCircle(cx, cy, 8.5f, {250, 250, 250, 255});
+        break;
+    case I_BLACK:
+        fillCircle(cx, cy, 10, {200, 200, 200, 255});
+        fillCircle(cx, cy, 8.5f, {30, 30, 30, 255});
+        break;
+    }
+}
+
+// style: 0 normal, 1 primary (green), 2 disabled, 3 selected/active
+static void drawButton(const SDL_Rect& r, const char* label, int icon, int style, TTF_Font* f = nullptr) {
+    if (!f) f = fBtn;
+    Col face, edge, txt = C_TEXT;
+    switch (style) {
+    case 1: face = C_GREEN; edge = C_GREEND; txt = {255, 255, 255, 255}; break;
+    case 2: face = {55, 53, 50, 255}; edge = {44, 42, 40, 255}; txt = {112, 110, 106, 255}; break;
+    case 3: face = {104, 100, 95, 255}; edge = {70, 67, 63, 255}; break;
+    default: face = {76, 73, 69, 255}; edge = {54, 52, 48, 255}; break;
+    }
+    roundRect(r.x, r.y + 3, r.w, r.h - 3, 10, edge);
+    roundRect(r.x, r.y, r.w, r.h - 3, 10, face);
+    int tw = textW(f, label), iw = icon ? 26 : 0;
+    int total = iw + tw;
+    int x0 = r.x + (r.w - total) / 2;
+    float cy = r.y + (r.h - 3) / 2.0f;
+    if (icon) drawIcon(icon, x0 + 10, cy, txt);
+    drawText(f, label, x0 + iw, (int)(cy - textH(f) / 2.0f), txt);
+}
+
+// ------------------------------------------------------------------ board rendering
+
+static void pieceCounts(const Pos& p, int cnt[2][7]) {
+    memset(cnt, 0, sizeof(int) * 14);
+    for (int i = 0; i < 64; i++) if (p.b[i]) cnt[p.b[i] > 0 ? 0 : 1][abs(p.b[i])]++;
+}
+static int matSum(const int c[7]) { return c[1] * 1 + c[2] * 3 + c[3] * 3 + c[4] * 5 + c[5] * 9; }
 
 static void drawBoard() {
     const Pos& p = cur();
+    const Theme& th = THEMES[themeIdx];
+    softShadow(BX - 6, BY - 6, 8 * SQ + 12, 8 * SQ + 12, 10);
+    roundRect(BX - 6, BY - 6, 8 * SQ + 12, 8 * SQ + 12, 8, {20, 19, 17, 255});
     int kingSq = -1;
     if (inCheck(p)) {
         int s = p.wtm ? 1 : -1;
@@ -590,149 +751,272 @@ static void drawBoard() {
     for (int sq = 0; sq < 64; sq++) {
         SDL_Rect r = sqRect(sq);
         bool light = ((sq / 8) + (sq % 8)) % 2 == 0;
-        fillRect(r.x, r.y, r.w, r.h, light ? C_LIGHT : C_DARK);
-        if (!G.mv.empty() && (sq == G.mv.back().from || sq == G.mv.back().to)) fillRect(r.x, r.y, r.w, r.h, {255, 235, 60, 255}, 105);
-        if (sq == selSq) fillRect(r.x, r.y, r.w, r.h, {255, 235, 60, 255}, 140);
-        if (sq == kingSq) fillCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, SQ * 0.48f, {230, 40, 40, 255}, 170);
+        fillRect(r.x, r.y, r.w, r.h, light ? th.light : th.dark);
+        if (!G.mv.empty() && (sq == G.mv.back().from || sq == G.mv.back().to)) fillRect(r.x, r.y, r.w, r.h, {255, 205, 40, 255}, 120);
+        if (sq == selSq) fillRect(r.x, r.y, r.w, r.h, {255, 235, 70, 255}, 150);
+        if (sq == kingSq) {
+            fillCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, SQ * 0.62f, {255, 40, 40, 255}, 60);
+            fillCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, SQ * 0.46f, {235, 50, 50, 255}, 150);
+        }
     }
     // coordinates
-    SDL_Color lc = C_DARK, dc = C_LIGHT;
     for (int i = 0; i < 8; i++) {
-        int sqL = flipped ? (7 - i) * 8 + 7 : i * 8;             // left column visual
+        int sqL = flipped ? (7 - i) * 8 + 7 : i * 8;
         SDL_Rect rl = sqRect(sqL);
         bool light = ((sqL / 8) + (sqL % 8)) % 2 == 0;
-        drawText(fTiny, std::string(1, (char)('0' + (8 - sqL / 8))), rl.x + 4, rl.y + 2, light ? lc : dc);
-        int sqB = flipped ? i : 56 + i;                           // bottom row visual
-        if (flipped) sqB = 7 - i;
+        drawText(fTiny, std::string(1, (char)('0' + (8 - sqL / 8))), rl.x + 4, rl.y + 2, light ? th.dark : th.light);
+        int sqB = flipped ? 7 - i : 56 + i;
         SDL_Rect rb = sqRect(sqB);
         bool light2 = ((sqB / 8) + (sqB % 8)) % 2 == 0;
-        drawText(fTiny, std::string(1, (char)('a' + sqB % 8)), rb.x + SQ - 4, rb.y + SQ - 18, light2 ? lc : dc, 2);
+        drawText(fTiny, std::string(1, (char)('a' + sqB % 8)), rb.x + SQ - 4, rb.y + SQ - 18, light2 ? th.dark : th.light, 2);
     }
     // legal move markers
     for (auto& m : selMoves) {
         SDL_Rect r = sqRect(m.to);
-        if (p.b[m.to] != 0) ringCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, SQ * 0.5f, 9, {0, 0, 0, 255}, 55);
-        else fillCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, 13, {0, 0, 0, 255}, 55);
+        if (m.promo && m.promo != 5) continue; // draw one marker per target
+        if (p.b[m.to] != 0) ringCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, SQ * 0.5f, 8, {20, 20, 20, 255}, 80);
+        else fillCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, 11, {20, 20, 20, 255}, 85);
     }
-    // pieces
+    // pieces (the moving one is interpolated)
+    float animT = 1.0f;
+    if (anim.on) {
+        animT = (SDL_GetTicks() - anim.t0) / 220.0f;
+        if (animT >= 1.0f) { anim.on = false; animT = 1.0f; }
+    }
     for (int sq = 0; sq < 64; sq++) {
         int v = p.b[sq];
-        if (!v) continue;
+        if (!v || (anim.on && sq == anim.to)) continue;
         SDL_Rect r = sqRect(sq);
-        SDL_Rect d = {r.x + 2, r.y + 2, SQ - 4, SQ - 4};
-        SDL_RenderCopy(R, pieceTex[v > 0 ? 0 : 1][abs(v)], nullptr, &d);
+        drawPiece(v > 0 ? 0 : 1, abs(v), (float)r.x, (float)r.y, (float)SQ);
     }
-    // hint arrow
+    if (anim.on) {
+        SDL_Rect a = sqRect(anim.from), b = sqRect(anim.to);
+        float e = 1 - powf(1 - animT, 3);
+        int v = p.b[anim.to];
+        if (v) drawPiece(v > 0 ? 0 : 1, abs(v), a.x + (b.x - a.x) * e, a.y + (b.y - a.y) * e, (float)SQ);
+    }
+    // hint
     if (hintValid) {
         SDL_Rect a = sqRect(hintMv.from), b = sqRect(hintMv.to);
-        fillRect(a.x, a.y, SQ, SQ, {60, 150, 255, 255}, 80);
-        drawArrow(a.x + SQ / 2.f, a.y + SQ / 2.f, b.x + SQ / 2.f, b.y + SQ / 2.f, {60, 150, 255, 215});
+        fillRect(a.x, a.y, SQ, SQ, C_BLUE, 90);
+        fillRect(b.x, b.y, SQ, SQ, C_BLUE, 60);
+        drawArrow(a.x + SQ / 2.f, a.y + SQ / 2.f, b.x + SQ / 2.f, b.y + SQ / 2.f, {C_BLUE.r, C_BLUE.g, C_BLUE.b, 215});
     }
     // controller cursor
-    if (showCursor) {
+    if (showCursor && !promoOpen) {
         SDL_Rect r = sqRect(cursorSq);
-        setC({60, 150, 255, 255});
+        setC(C_GREEN);
         for (int i = 0; i < 4; i++) { SDL_Rect q = {r.x + i, r.y + i, r.w - 2 * i, r.h - 2 * i}; SDL_RenderDrawRect(R, &q); }
     }
 }
 
 static void drawEvalBar() {
-    int x = BX - 30, w = 16, y = BY, h = 8 * SQ;
+    int x = BX - 34, w = 14, y = BY, h = 8 * SQ;
     int e = evalWhite(cur());
     double frac = 0.5 + 0.5 * tanh(e / 450.0);
-    fillRect(x, y, w, h, {70, 67, 63, 255});
+    roundRect(x, y, w, h, 5, {26, 25, 23, 255});
     int wh = (int)(h * frac);
-    if (flipped) fillRect(x, y, w, wh, {240, 240, 240, 255});
-    else fillRect(x, y + h - wh, w, wh, {240, 240, 240, 255});
+    // top/bottom colours
+    Col wc = {242, 242, 240, 255};
+    if (flipped) { // white on top
+        roundRect(x, y, w, std::max(wh, 8), 5, wc);
+    } else {
+        roundRect(x, y + h - std::max(wh, 8), w, std::max(wh, 8), 5, wc);
+    }
     char buf[16];
     snprintf(buf, sizeof buf, "%+.1f", e / 100.0);
     drawText(fTiny, buf, x + w / 2, y - 22, C_DIM, 1);
 }
 
-static std::string statusText() {
-    const Bot& b = BOTS[botIdx];
-    if (G.result != 0) {
-        std::string who;
-        if (G.result == 3) return "Draw - " + G.reason;
-        bool humanWon = (G.result == 1) == G.humanWhite;
-        return G.reason + " - " + (humanWon ? std::string("You win!") : std::string(b.name) + " wins");
+static void drawCaptured(int x, int y, int size, int capColor, const int cnt[2][7], int advantage) {
+    static const int INIT[7] = {0, 8, 2, 2, 2, 1, 1};
+    float cx = (float)x;
+    for (int t = 5; t >= 1; t--) {
+        int miss = std::max(0, INIT[t] - cnt[capColor][t]);
+        for (int k = 0; k < miss; k++) {
+            drawPiece(capColor, t, cx, (float)y, (float)size, 255, false);
+            cx += size * (t == 1 ? 0.42f : 0.62f);
+        }
+        if (miss) cx += size * 0.28f;
     }
-    if (J.active && J.kind == 1) return "Looking for a good move...";
-    if (botTurn()) {
-        int dots = (SDL_GetTicks() / 300) % 4;
-        return std::string(b.name) + " is thinking" + std::string(dots, '.');
-    }
-    if (hintValid) return "Hint: " + hintSan;
-    if (inCheck(cur())) return "Your move - you are in check!";
-    return "Your move";
+    if (advantage > 0) drawText(fTiny, "+" + std::to_string(advantage), (int)(cx + 4), y + size / 2 - textH(fTiny) / 2, C_DIM);
 }
 
-static void drawButton(int i, const char* label, bool enabled, bool primary = false) {
-    const SDL_Rect& r = btnRect[i];
-    SDL_Color c = primary ? C_GREEN : C_BTN;
-    if (!enabled) c = {62, 60, 57, 255};
-    roundRect(r.x, r.y, r.w, r.h, 8, c);
-    drawText(fBtn, label, r.x + r.w / 2, r.y + (r.h - textH(fBtn)) / 2, enabled ? C_TEXT : SDL_Color{120, 118, 114, 255}, 1);
+static void drawPlayerBars() {
+    const Bot& b = BOTS[botIdx];
+    int cnt[2][7];
+    pieceCounts(cur(), cnt);
+    int diff = matSum(cnt[0]) - matSum(cnt[1]); // white - black
+    bool botWhite = !G.humanWhite;
+    int botAdv = botWhite ? diff : -diff, youAdv = -botAdv;
+    bool toMoveWhite = cur().wtm;
+    // top: bot
+    int ty = 14;
+    drawAvatar(BX + 24, ty + 26, 21, botIdx);
+    drawText(fSml, std::string(b.name) + "  " + std::to_string(b.elo), BX + 56, ty + 2, C_TEXT);
+    drawCaptured(BX + 56, ty + 28, 20, G.humanWhite ? 0 : 1, cnt, botAdv);
+    if (G.result == 0 && (toMoveWhite == botWhite)) fillCircle(BX + 8 * SQ - 12, ty + 16, 5, C_AMBER);
+    // bottom: you
+    int by = BY + 8 * SQ + 12;
+    drawFace(BX + 24, by + 24, 21, C_GREEN, 5);
+    drawText(fSml, "You", BX + 56, by, C_TEXT);
+    drawCaptured(BX + 56, by + 26, 20, G.humanWhite ? 1 : 0, cnt, youAdv);
+    if (G.result == 0 && (toMoveWhite == G.humanWhite)) fillCircle(BX + 8 * SQ - 12, by + 14, 5, C_GREEN);
+}
+
+// ------------------------------------------------------------------ game screen: panel
+
+struct Status { std::string title, sub; Col dot; };
+
+static Status statusInfo() {
+    const Bot& b = BOTS[botIdx];
+    Status s;
+    if (G.result != 0) {
+        if (G.result == 3) { s.title = "Draw"; s.sub = G.reason; s.dot = C_AMBER; return s; }
+        bool humanWon = (G.result == 1) == G.humanWhite;
+        s.title = humanWon ? "You win!" : std::string(b.name) + " wins";
+        s.sub = G.reason;
+        s.dot = humanWon ? C_GREEN : C_RED;
+        return s;
+    }
+    if (J.active && J.kind == 1) { s.title = "Finding a good move"; s.sub = "Hint is thinking..."; s.dot = C_BLUE; return s; }
+    if (botTurn()) {
+        int dots = (SDL_GetTicks() / 300) % 4;
+        s.title = std::string(b.name) + " is thinking" + std::string(dots, '.');
+        s.sub = "Rated " + std::to_string(b.elo);
+        s.dot = C_AMBER;
+        return s;
+    }
+    s.dot = C_GREEN;
+    if (hintValid) { s.title = "Your move"; s.sub = "Hint: " + hintSan; s.dot = C_BLUE; }
+    else if (inCheck(cur())) { s.title = "Your move"; s.sub = "You are in check!"; s.dot = C_RED; }
+    else { s.title = "Your move"; s.sub = G.humanWhite ? "You are playing White" : "You are playing Black"; }
+    return s;
 }
 
 static void drawPanel() {
-    fillRect(PX - 20, 0, W - PX + 20, H, C_PANEL);
-    drawText(fBig, "CHESS NX", PX, 28, C_TEXT);
-    drawText(fTiny, "homebrew edition  -  by OviC", PX + 210, 48, C_DIM);
+    softShadow(PX, 24, PW, 672, 16, 5);
+    roundRect(PX, 24, PW, 672, 16, C_CARD);
+    drawPiece(0, 2, PX + 22, 32, 50, 255, true);
+    drawText(fBig, "CHESS NX", PX + 80, 40, C_TEXT);
+    drawText(fTiny, "HOMEBREW EDITION", PX + PW - 28, 54, C_DIM, 2);
+    fillRect(PX + 28, 88, PW - 56, 1, C_LINE);
 
-    // bot card
-    const Bot& b = BOTS[botIdx];
-    roundRect(PX, 100, PW, 100, 10, {38, 36, 33, 255});
-    fillCircle(PX + 56, 150, 36, b.col);
-    drawText(fBig, std::string(1, b.name[0]), PX + 56, 150 - textH(fBig) / 2, {30, 30, 30, 255}, 1);
-    drawText(fMid, std::string(b.name) + "  (" + std::to_string(b.elo) + ")", PX + 108, 118, C_TEXT);
-    drawText(fTiny, b.tag, PX + 108, 154, C_DIM);
-    drawText(fTiny, std::string("You play ") + (G.humanWhite ? "White" : "Black"), PX + 108, 174, C_DIM);
-    for (int i : {B_PREV, B_NEXT}) {
-        const SDL_Rect& r = btnRect[i];
-        roundRect(r.x, r.y, r.w, r.h, 8, C_BTN);
-        drawText(fMid, i == B_PREV ? "<" : ">", r.x + r.w / 2, r.y + (r.h - textH(fMid)) / 2, C_TEXT, 1);
-    }
+    Status st = statusInfo();
+    roundRect(PX + 24, 104, PW - 48, 72, 12, C_CARD2);
+    fillCircle(PX + 54, 140, 8, st.dot);
+    drawText(fMid, st.title, PX + 76, 114, C_TEXT);
+    drawText(fTiny, st.sub, PX + 76, 146, C_DIM);
 
-    drawButton(B_NEW, "New game", true);
-    drawButton(B_HINT, "Hint", humanTurn() && !J.active, true);
-    drawButton(B_UNDO, "Undo", G.hist.size() > 1 && !(J.active && J.kind == 1));
-    drawButton(B_SIDE, G.humanWhite ? "Play Black" : "Play White", true);
-
-    // status
-    drawText(fMid, statusText(), PX, 288, G.result ? C_GREEN : C_TEXT);
-
-    // move list
-    roundRect(PX, 336, PW, 290, 10, {38, 36, 33, 255});
+    drawText(fTiny, "MOVES", PX + 28, 192, C_DIM);
     int plies = (int)G.san.size();
     int rows = (plies + 1) / 2;
-    int maxRows = 9, first = std::max(0, rows - maxRows);
+    int maxRows = 13, first = std::max(0, rows - maxRows);
     for (int r = first; r < rows; r++) {
-        int y = 346 + (r - first) * 30;
-        if ((r & 1) == 0) fillRect(PX + 8, y - 2, PW - 16, 30, {44, 42, 39, 255});
-        drawText(fSml, std::to_string(r + 1) + ".", PX + 18, y, C_DIM);
-        drawText(fSml, G.san[r * 2], PX + 80, y, C_TEXT);
-        if (r * 2 + 1 < plies) drawText(fSml, G.san[r * 2 + 1], PX + 260, y, C_TEXT);
+        int y = 214 + (r - first) * 29;
+        if ((r & 1) == 0) roundRect(PX + 24, y - 2, PW - 48, 28, 6, C_CARD2);
+        drawText(fSml, std::to_string(r + 1) + ".", PX + 42, y, C_DIM);
+        bool lastW = (r * 2 == plies - 1), lastB = (r * 2 + 1 == plies - 1);
+        if (lastW) roundRect(PX + 100, y - 1, 150, 26, 6, {70, 90, 52, 255});
+        drawText(fSml, G.san[r * 2], PX + 112, y, C_TEXT);
+        if (r * 2 + 1 < plies) {
+            if (lastB) roundRect(PX + 280, y - 1, 150, 26, 6, {70, 90, 52, 255});
+            drawText(fSml, G.san[r * 2 + 1], PX + 292, y, C_TEXT);
+        }
     }
-    if (plies == 0) drawText(fSml, "Moves will show up here", PX + PW / 2, 470, C_DIM, 1);
+    if (plies == 0) drawText(fSml, "Moves will show up here", PX + PW / 2, 380, C_DIM, 1);
 
-    drawText(fTiny, "D-pad: move cursor    A: select / move    B: cancel", PX, 644, C_DIM);
-    drawText(fTiny, "Y: hint    X: undo    L / R: change bot    -: new game    +: quit", PX, 668, C_DIM);
-    drawText(fTiny, "Tap the screen to play. Bot levels are approximate.", PX, 692, {110, 108, 104, 255});
+    drawButton(btnRect[B_HINT], "Hint", I_BULB, (humanTurn() && !J.active && !promoOpen) ? 1 : 2);
+    drawButton(btnRect[B_UNDO], "Undo", I_UNDO, (G.hist.size() > 1 && !(J.active && J.kind == 1)) ? 0 : 2);
+    drawButton(btnRect[B_NEW], "New", I_PLUS, 0);
+    drawButton(btnRect[B_MENU], "Bots", I_GRID, 0);
+    drawText(fTiny, "Y hint    X undo    - new game    ZL bots    ZR board", PX + PW / 2, 674, C_DIM, 1);
+}
+
+static void drawPromoDialog() {
+    fillRect(BX, BY, 8 * SQ, 8 * SQ, {0, 0, 0, 255}, 150);
+    SDL_Rect p = promoPanel();
+    softShadow((float)p.x, (float)p.y, (float)p.w, (float)p.h, 16, 5);
+    roundRect((float)p.x, (float)p.y, (float)p.w, (float)p.h, 16, C_CARD);
+    drawText(fMid, "Promote pawn to", p.x + p.w / 2, p.y + 14, C_TEXT, 1);
+    static const char* names[4] = {"Queen", "Rook", "Bishop", "Knight"};
+    int color = G.humanWhite ? 0 : 1;
+    for (int i = 0; i < (int)promoMoves.size(); i++) {
+        SDL_Rect b = promoBtn(i);
+        bool sel = (i == promoSel);
+        roundRect((float)b.x, (float)b.y, (float)b.w, (float)b.h, 12, sel ? Col{70, 90, 52, 255} : C_CARD2);
+        const Theme& th = THEMES[themeIdx];
+        roundRect((float)b.x + 6, (float)b.y + 6, (float)b.w - 12, (float)b.h - 12, 10, (i & 1) ? th.dark : th.light);
+        drawPiece(color, promoMoves[i].promo, (float)b.x + 6, (float)b.y + 6, (float)b.w - 12, 255, false);
+        drawText(fTiny, names[i], b.x + b.w / 2, b.y + b.h + 8, sel ? C_GREEN : C_DIM, 1);
+        if (sel) {
+            setC(C_GREEN);
+            for (int k = 0; k < 3; k++) { SDL_Rect q = {b.x - k, b.y - k, b.w + 2 * k, b.h + 2 * k}; SDL_RenderDrawRect(R, &q); }
+        }
+    }
+}
+
+static void drawGameOver() {
+    Status st = statusInfo();
+    float bw = 440, bh = 132, bx = BX + 4 * SQ - bw / 2, by = BY + 4 * SQ - bh / 2;
+    softShadow(bx, by, bw, bh, 16, 5);
+    roundRect(bx, by, bw, bh, 16, {30, 29, 27, 245});
+    fillCircle(bx + 44, by + 46, 9, st.dot);
+    drawText(fBig, st.title, (int)bx + 70, (int)by + 26, C_TEXT);
+    drawText(fSml, st.sub, (int)bx + 70, (int)by + 66, C_DIM);
+    drawText(fTiny, "Tap New or Bots (or press - / ZL)", (int)(bx + bw / 2), (int)by + 100, C_DIM, 1);
+}
+
+// ------------------------------------------------------------------ menu screen
+
+static void drawLogo(int x, int y, int h) {
+    drawPiece(0, 2, (float)x, (float)y, (float)h, 255, true);
+}
+
+static void drawMenu() {
+    drawLogo(60, 18, 66);
+    drawText(fTitle, "Play vs Computer", 132, 22, C_TEXT);
+    drawText(fSml, "Pick an opponent. Ratings are approximate.", 134, 72, C_DIM);
+    drawText(fBig, "CHESS NX", 1220, 34, C_DIM, 2);
+
+    for (int i = 0; i < NBOTS; i++) {
+        SDL_Rect r = cardRect(i);
+        if (i % 4 == 0) drawText(fTiny, TIERS[i / 4], r.x + 4, r.y - 24, C_DIM);
+        bool sel = (i == menuSel);
+        const Bot& b = BOTS[i];
+        if (sel) {
+            roundRect(r.x - 5.f, r.y - 5.f, r.w + 10.f, r.h + 10.f, 18, C_GREEN, 255);
+        }
+        softShadow((float)r.x, (float)r.y, (float)r.w, (float)r.h, 14, sel ? 2 : 3);
+        roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 14, sel ? Col{62, 59, 55, 255} : C_CARD);
+        drawAvatar(r.x + 48.f, r.y + r.h / 2.f, 34, i);
+        drawText(fMid, b.name, r.x + 96, r.y + 14, C_TEXT);
+        drawText(fSml, std::to_string(b.elo), r.x + 96, r.y + 46, C_GREEN);
+        drawText(fTiny, b.tag, r.x + 96, r.y + 76, C_DIM);
+        // strength pips
+        int pips = 1 + i * 5 / (NBOTS - 1);
+        for (int k = 0; k < 6; k++) roundRect((float)(r.x + 96 + k * 14), (float)(r.y + 98), 10, 4, 2, k < pips ? C_GREEN : C_LINE);
+    }
+
+    roundRect(60, 604, 1160, 76, 16, C_CARD);
+    drawText(fSml, "You play", 84, 632, C_DIM);
+    drawButton(btnRect[M_WHITE], "White", I_WHITE, G.humanWhite ? 3 : 0);
+    drawButton(btnRect[M_BLACK], "Black", I_BLACK, G.humanWhite ? 0 : 3);
+    std::string tl = std::string("Board: ") + THEMES[themeIdx].name;
+    drawButton(btnRect[M_THEME], tl.c_str(), I_THEME, 0);
+    drawButton(btnRect[M_PLAY], "Play", I_PLAY, 1, fMid);
+    drawText(fTiny, "D-pad choose    A play    X switch side    Y / ZR board style    + quit", 640, 692, C_DIM, 1);
 }
 
 static void render() {
-    setC(C_BG);
-    SDL_RenderClear(R);
+    gradRect(0, 0, W, H, {56, 53, 49, 255}, {32, 30, 28, 255});
+    if (screen == S_MENU) { drawMenu(); return; }
     drawEvalBar();
     drawBoard();
+    drawPlayerBars();
     drawPanel();
-    if (G.result != 0) {
-        int bx = BX, by = BY + 8 * SQ / 2 - 52, bw = 8 * SQ, bh = 104;
-        fillRect(bx, by, bw, bh, {20, 20, 20, 255}, 215);
-        drawText(fBig, statusText(), bx + bw / 2, by + 14, C_TEXT, 1);
-        drawText(fSml, "Tap New game  (or press -) to play again", bx + bw / 2, by + 66, C_DIM, 1);
-    }
+    if (G.result != 0) drawGameOver();
+    if (promoOpen) drawPromoDialog();
 }
 
 // ------------------------------------------------------------------ main
@@ -755,11 +1039,7 @@ static TTF_Font* openFont(int pt) {
 }
 
 #ifndef __SWITCH__
-static void applyUci(const std::string& u) {
-    int f = (8 - (u[1] - '0')) * 8 + (u[0] - 'a'), t = (8 - (u[3] - '0')) * 8 + (u[2] - 'a');
-    boardSelect(f);
-    boardSelect(t);
-}
+static int uciSq(const std::string& u, int o) { return (8 - (u[o + 1] - '0')) * 8 + (u[o] - 'a'); }
 static void saveShot(const char* path) {
     SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
     SDL_RenderReadPixels(R, nullptr, SDL_PIXELFORMAT_ARGB8888, s->pixels, s->pitch);
@@ -770,19 +1050,22 @@ static void saveShot(const char* path) {
 
 int main(int argc, char** argv) {
     const char* shotPath = nullptr;
-    std::vector<std::string> playList, forceList;
-    int shotBot = -1;
-    bool shotBlack = false;
+    std::vector<std::string> playList, forceList, selectList;
+    int shotBot = -1, shotTheme = 0;
+    bool shotBlack = false, shotMenu = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--shot") && i + 1 < argc) shotPath = argv[++i];
         else if (!strcmp(argv[i], "--bot") && i + 1 < argc) shotBot = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--theme") && i + 1 < argc) shotTheme = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--play")) { while (i + 1 < argc && argv[i + 1][0] != '-') playList.push_back(argv[++i]); }
         else if (!strcmp(argv[i], "--force")) { while (i + 1 < argc && argv[i + 1][0] != '-') forceList.push_back(argv[++i]); }
+        else if (!strcmp(argv[i], "--select")) { while (i + 1 < argc && argv[i + 1][0] != '-') selectList.push_back(argv[++i]); }
         else if (!strcmp(argv[i], "--black")) shotBlack = true;
+        else if (!strcmp(argv[i], "--menu")) shotMenu = true;
     }
-    (void)shotPath; (void)playList; (void)shotBot; (void)forceList; (void)shotBlack;
+    (void)shotPath; (void)playList; (void)forceList; (void)selectList; (void)shotBot; (void)shotTheme; (void)shotBlack; (void)shotMenu;
 
-    srand((unsigned)time(nullptr));
+    rngSeed((uint32_t)time(nullptr));
 #ifdef __SWITCH__
     plInitialize(PlServiceType_User);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -802,31 +1085,39 @@ int main(int argc, char** argv) {
     SDL_RenderSetLogicalSize(R, W, H);
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
     TTF_Init();
-    fBig = openFont(38); fMid = openFont(27); fSml = openFont(22); fTiny = openFont(15); fBtn = openFont(19);
+    fTitle = openFont(40); fBig = openFont(30); fMid = openFont(25); fSml = openFont(20); fTiny = openFont(15); fBtn = openFont(19);
     buildPieces();
     layoutButtons();
     newGame();
 
 #ifndef __SWITCH__
-    if (shotBot >= 0) botIdx = shotBot;
     if (shotPath) {
+        themeIdx = shotTheme % NTHEMES;
+        if (shotBot >= 0) { botIdx = shotBot; menuSel = shotBot; }
+        if (shotMenu) { render(); saveShot(shotPath); printf("saved menu %s\n", shotPath); return 0; }
+        screen = S_GAME;
         if (shotBlack) { G.humanWhite = false; newGame(); }
         for (auto& u : forceList) { // apply moves directly for both sides (testing only)
-            int f = (8 - (u[1] - '0')) * 8 + (u[0] - 'a'), t = (8 - (u[3] - '0')) * 8 + (u[2] - 'a');
+            int f = uciSq(u, 0), t = uciSq(u, 2);
+            int pr = u.size() > 4 ? (u[4] == 'q' ? 5 : u[4] == 'r' ? 4 : u[4] == 'b' ? 3 : 2) : 0;
             std::vector<Move> all; legalMoves(cur(), all);
-            for (auto& m : all) if (m.from == f && m.to == t) { playMove(m); break; }
+            for (auto& m : all) if (m.from == f && m.to == t && (!pr || m.promo == pr)) { playMove(m); break; }
         }
+        anim.on = false;
         if (shotBlack && forceList.empty()) { while (G.san.empty()) { updateJobs(); SDL_Delay(5); } }
         for (auto& u : playList) {
-            applyUci(u);
+            boardSelect(uciSq(u, 0));
+            boardSelect(uciSq(u, 2));
             Uint32 t0 = SDL_GetTicks();
             while ((botTurn() || J.active) && SDL_GetTicks() - t0 < 120000) { updateJobs(); SDL_Delay(5); }
             printf("after %s: bot replied %s (%u ms)\n", u.c_str(), G.san.empty() ? "-" : G.san.back().c_str(), SDL_GetTicks() - t0);
         }
-        if (playList.empty() && forceList.empty() && !shotBlack) { requestHint(); while (J.active) { updateJobs(); SDL_Delay(5); } }
+        anim.on = false;
+        for (auto& u : selectList) { boardSelect(uciSq(u, 0)); if (u.size() >= 4) boardSelect(uciSq(u, 2)); }
+        if (playList.empty() && forceList.empty() && selectList.empty() && !shotBlack) { requestHint(); while (J.active) { updateJobs(); SDL_Delay(5); } }
         render();
         saveShot(shotPath);
-        printf("saved %s, plies=%d result=%d %s\n", shotPath, (int)G.san.size(), G.result, G.reason.c_str());
+        printf("saved %s, plies=%d result=%d %s promoOpen=%d\n", shotPath, (int)G.san.size(), G.result, G.reason.c_str(), (int)promoOpen);
         return 0;
     }
 #endif
@@ -841,11 +1132,9 @@ int main(int argc, char** argv) {
             if (e.type == SDL_QUIT) running = false;
             else if (e.type == SDL_FINGERDOWN) onTap((int)(e.tfinger.x * W), (int)(e.tfinger.y * H));
             else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.which != SDL_TOUCH_MOUSEID) {
-                int lx, ly;
                 float fx, fy;
                 SDL_RenderWindowToLogical(R, e.button.x, e.button.y, &fx, &fy);
-                lx = (int)fx; ly = (int)fy;
-                onTap(lx, ly);
+                onTap((int)fx, (int)fy);
             }
 #ifndef __SWITCH__
             else if (e.type == SDL_KEYDOWN) {
@@ -859,9 +1148,9 @@ int main(int argc, char** argv) {
                 case SDLK_h: doAct(A_Y); break;
                 case SDLK_u: doAct(A_X); break;
                 case SDLK_n: doAct(A_MINUS); break;
+                case SDLK_m: doAct(A_ZL); break;
+                case SDLK_t: doAct(A_ZR); break;
                 case SDLK_q: doAct(A_PLUS); break;
-                case SDLK_LEFTBRACKET: doAct(A_L); break;
-                case SDLK_RIGHTBRACKET: doAct(A_R); break;
                 }
             }
 #endif
@@ -877,8 +1166,8 @@ int main(int argc, char** argv) {
         if (d & HidNpadButton_B) doAct(A_B);
         if (d & HidNpadButton_X) doAct(A_X);
         if (d & HidNpadButton_Y) doAct(A_Y);
-        if (d & HidNpadButton_L) doAct(A_L);
-        if (d & HidNpadButton_R) doAct(A_R);
+        if (d & HidNpadButton_ZL) doAct(A_ZL);
+        if (d & HidNpadButton_ZR) doAct(A_ZR);
         if (d & HidNpadButton_Minus) doAct(A_MINUS);
         if (d & HidNpadButton_Plus) doAct(A_PLUS);
 #endif

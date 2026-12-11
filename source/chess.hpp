@@ -74,9 +74,13 @@ static inline void genPseudo(const Pos& p, std::vector<Move>& out) {
         if (t == 1) {
             int dir = -s, nr = r + dir;
             if (nr < 0 || nr > 7) continue;
-            int promo = (nr == 0 || nr == 7) ? 5 : 0; // auto-queen
+            bool pr = (nr == 0 || nr == 7);
+            auto addP = [&](int to) {
+                if (pr) { out.push_back({sq, to, 5}); out.push_back({sq, to, 4}); out.push_back({sq, to, 3}); out.push_back({sq, to, 2}); }
+                else out.push_back({sq, to, 0});
+            };
             if (!p.b[nr * 8 + c]) {
-                out.push_back({sq, nr * 8 + c, promo});
+                addP(nr * 8 + c);
                 int sr = p.wtm ? 6 : 1;
                 if (r == sr && !p.b[(r + 2 * dir) * 8 + c]) out.push_back({sq, (r + 2 * dir) * 8 + c, 0});
             }
@@ -84,7 +88,7 @@ static inline void genPseudo(const Pos& p, std::vector<Move>& out) {
                 int nc = c + dc;
                 if (nc < 0 || nc > 7) continue;
                 int to = nr * 8 + nc;
-                if (p.b[to] * s < 0 || (to == p.ep && p.b[to] == 0)) out.push_back({sq, to, promo});
+                if (p.b[to] * s < 0 || (to == p.ep && p.b[to] == 0)) addP(to);
             }
         } else if (t == 2 || t == 6) {
             const int (*D)[2] = (t == 2) ? KN : KG;
@@ -194,7 +198,7 @@ static inline int qsearch(const Pos& p, int a, int b, int ply) {
     std::vector<Move> ms, caps;
     legalMoves(p, ms);
     for (auto& m : ms)
-        if (p.b[m.to] || m.promo || (abs(p.b[m.from]) == 1 && m.to == p.ep)) caps.push_back(m);
+        if (p.b[m.to] || m.promo == 5 || (abs(p.b[m.from]) == 1 && m.to == p.ep)) caps.push_back(m);
     auto key = [&](const Move& m) {
         int v = abs(p.b[m.to]), at = abs(p.b[m.from]);
         return VAL[v] * 10 - VAL[at] / 10 + (m.promo ? 5000 : 0);
@@ -215,7 +219,7 @@ static inline int nega(const Pos& p, int d, int a, int b, int ply) {
     if (ms.empty()) return inCheck(p) ? -30000 + ply : 0;
     auto key = [&](const Move& m) {
         int v = abs(p.b[m.to]), at = abs(p.b[m.from]);
-        return v ? VAL[v] * 10 - VAL[at] / 10 + 10000 : 0;
+        return (v ? VAL[v] * 10 - VAL[at] / 10 + 10000 : 0) + (m.promo ? VAL[m.promo] * 5 : 0);
     };
     std::sort(ms.begin(), ms.end(), [&](const Move& x, const Move& y) { return key(x) > key(y); });
     for (auto& m : ms) {
@@ -226,14 +230,27 @@ static inline int nega(const Pos& p, int d, int a, int b, int ply) {
     return a;
 }
 
-static inline Move bestMove(const Pos& p, int depth, int noise) {
+// small thread-safe random generator (xorshift)
+static inline uint32_t& rngGlobal() { static uint32_t g = 0x9E3779B9u; return g; }
+static inline void rngSeed(uint32_t v) { uint32_t& g = rngGlobal(); g ^= v * 2654435761u; if (!g) g = 1; }
+// only one search thread runs at a time in the app, so a plain global state is enough (no thread_local needed)
+static inline uint32_t rngNext() {
+    uint32_t& g = rngGlobal();
+    g ^= g << 13; g ^= g >> 17; g ^= g << 5;
+    return g;
+}
+
+// depth: search depth; noise: random centipawns added per root move (weaker bots);
+// rndPct: percent chance to just play a random legal move (very weak bots)
+static inline Move bestMove(const Pos& p, int depth, int noise, int rndPct = 0) {
     std::vector<Move> ms;
     legalMoves(p, ms);
+    if (rndPct > 0 && (int)(rngNext() % 100) < rndPct) return ms[rngNext() % ms.size()];
     Move best = ms[0];
     int bs = -1000000;
     for (auto& m : ms) {
         int sc = -nega(makeMove(p, m), depth - 1, -100000, 100000, 1);
-        if (noise) sc += rand() % (noise + 1);
+        if (noise) sc += (int)(rngNext() % (uint32_t)(noise + 1));
         if (sc > bs) { bs = sc; best = m; }
     }
     return best;
