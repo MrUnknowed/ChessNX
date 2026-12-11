@@ -1,31 +1,23 @@
-
-name: Build ChessNX
+name: Build Switch .nro
 
 on:
   push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    container:
-      image: devkitpro/devkita64:latest
-
+    container: devkitpro/devkita64:latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install SDL2 dependencies
+      - uses: actions/checkout@v4
+      - name: Install SDL2 for Switch
         run: |
-          dkp-pacman -Sy --noconfirm switch-sdl2 switch-sdl2_ttf
-
+          (dkp-pacman -Syu --noconfirm || pacman -Syu --noconfirm) 
+          (dkp-pacman -S --noconfirm switch-sdl2 switch-sdl2_ttf || pacman -S --noconfirm switch-sdl2 switch-sdl2_ttf)
       - name: Build
         run: make
-
-      - name: Upload NRO
+      - name: Upload the .nro
         uses: actions/upload-artifact@v4
         with:
           name: chessnx-nro
           path: chessnx.nro
-
