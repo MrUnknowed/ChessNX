@@ -1123,9 +1123,9 @@ Switch 한 대로 마주 보고 대국
 """)))
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
-from lang_extra import KEYS2, EXTRA
-KEYS = KEYS + KEYS2
-LANGS = [(c, n, f, v + EXTRA[c]) for (c, n, f, v) in LANGS]
+from lang_extra import KEYS2, EXTRA, KEYS3, EXTRA3
+KEYS = KEYS + KEYS2 + KEYS3
+LANGS = [(c, n, f, v + EXTRA[c] + EXTRA3[c]) for (c, n, f, v) in LANGS]
 
 def cstr(s):
     return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
