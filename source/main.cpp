@@ -75,6 +75,11 @@ static bool noSave = false;
 static int streak = 0, lastDay = -1;
 static std::vector<char> pzSolved, lsSolved;   // sized in main()
 static const int NLESSONS = 8;
+// V5 meta: XP, stats, achievements, options
+static const int NACH = 10, NCLOCK = 5;
+static const int CLOCK_MS[NCLOCK] = {0, 60000, 180000, 300000, 600000};
+static int xp = 0, stPlayed = 0, stWon = 0, stLost = 0, stDrawn = 0, rushBest = 0, achMask = 0, clockIdx = 0;
+static bool soundOn = true, coachOn = true;
 static int todayDay() { return (int)(time(nullptr) / 86400); }
 static int curStreak() { return (lastDay >= todayDay() - 1) ? streak : 0; }
 
@@ -114,6 +119,7 @@ static void saveSettings() {
     for (char c : pzSolved) a += c ? '1' : '0';
     for (char c : lsSolved) b += c ? '1' : '0';
     fprintf(f, "%s\n%s\n", a.empty() ? "-" : a.c_str(), b.empty() ? "-" : b.c_str());
+    fprintf(f, "%d %d %d %d %d %d %d %d %d %d\n", xp, stPlayed, stWon, stLost, stDrawn, rushBest, achMask, clockIdx, soundOn ? 1 : 0, coachOn ? 1 : 0);
     fclose(f);
 }
 
@@ -131,6 +137,11 @@ static void loadSettings(int& t, int& l, int& o) {
             streak = st; lastDay = ld;
             for (size_t i = 0; i < pzSolved.size() && pa[i]; i++) pzSolved[i] = pa[i] == '1';
             for (size_t i = 0; i < lsSolved.size() && pb[i]; i++) lsSolved[i] = pb[i] == '1';
+            int v[10];
+            if (fscanf(f, "%d %d %d %d %d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9]) == 10) {
+                xp = v[0]; stPlayed = v[1]; stWon = v[2]; stLost = v[3]; stDrawn = v[4]; rushBest = v[5]; achMask = v[6];
+                clockIdx = (v[7] >= 0 && v[7] < NCLOCK) ? v[7] : 0; soundOn = v[8] != 0; coachOn = v[9] != 0;
+            }
         }
     }
     fclose(f);
@@ -464,7 +475,153 @@ static void drawAvatar(float cx, float cy, float r, int bi) { drawFace(cx, cy, r
 
 // ------------------------------------------------------------------ game state
 
-enum Screen { SCR_MENU, SCR_GAME, SCR_SETTINGS, SCR_LEARN, SCR_PLIST, SCR_LLIST, SCR_PUZZLE };
+
+// ------------------------------------------------------------------ sound effects (synthesised, no asset files)
+enum Sfx { SFX_MOVE, SFX_CAPTURE, SFX_CHECK, SFX_WIN, SFX_LOSE, SFX_DRAW, SFX_GOOD, SFX_BAD, SFX_LEVEL, SFX_TICK, SFX_COUNT };
+static SDL_AudioDeviceID audioDev = 0;
+static std::vector<Sint16> sfxBuf[SFX_COUNT];
+static const int AUDIO_HZ = 22050;
+
+struct NoteSpec { float f0, f1; int ms; float vol; int wave; }; // wave: 0 sine, 1 square, 2 noise
+static void synthNotes(std::vector<Sint16>& out, std::initializer_list<NoteSpec> notes) {
+    uint32_t rs = 12345;
+    for (const NoteSpec& n : notes) {
+        int N = AUDIO_HZ * n.ms / 1000;
+        float ph = 0;
+        for (int i = 0; i < N; i++) {
+            float t = (float)i / N;
+            float f = n.f0 + (n.f1 - n.f0) * t;
+            ph += 6.2831853f * f / AUDIO_HZ;
+            float env = (i < 60 ? i / 60.0f : 1.0f) * expf(-3.2f * t);
+            float v;
+            if (n.wave == 2) { rs = rs * 1664525u + 1013904223u; v = ((rs >> 16) & 0x7fff) / 16384.0f - 1.0f; }
+            else if (n.wave == 1) v = sinf(ph) > 0 ? 0.6f : -0.6f;
+            else v = sinf(ph) + 0.35f * sinf(2 * ph);
+            out.push_back((Sint16)(v * env * n.vol * 9000));
+        }
+    }
+}
+static void initAudio() {
+    synthNotes(sfxBuf[SFX_MOVE], {{520, 260, 60, 1.0f, 0}, {1400, 900, 18, 0.35f, 2}});
+    synthNotes(sfxBuf[SFX_CAPTURE], {{300, 90, 120, 1.2f, 0}, {900, 300, 60, 0.7f, 2}});
+    synthNotes(sfxBuf[SFX_CHECK], {{740, 740, 90, 0.9f, 0}, {988, 988, 150, 0.9f, 0}});
+    synthNotes(sfxBuf[SFX_WIN], {{523, 523, 110, 0.9f, 0}, {659, 659, 110, 0.9f, 0}, {784, 784, 110, 0.9f, 0}, {1047, 1047, 330, 1.0f, 0}});
+    synthNotes(sfxBuf[SFX_LOSE], {{392, 392, 160, 0.9f, 0}, {330, 330, 160, 0.9f, 0}, {262, 262, 380, 0.9f, 0}});
+    synthNotes(sfxBuf[SFX_DRAW], {{440, 440, 150, 0.8f, 0}, {440, 440, 260, 0.6f, 0}});
+    synthNotes(sfxBuf[SFX_GOOD], {{988, 988, 80, 0.8f, 0}, {1319, 1319, 220, 0.9f, 0}});
+    synthNotes(sfxBuf[SFX_BAD], {{150, 110, 220, 0.9f, 1}});
+    synthNotes(sfxBuf[SFX_LEVEL], {{523, 523, 80, 0.8f, 0}, {659, 659, 80, 0.8f, 0}, {784, 784, 80, 0.8f, 0}, {1047, 1047, 80, 0.8f, 0}, {1319, 1319, 300, 1.0f, 0}});
+    synthNotes(sfxBuf[SFX_TICK], {{1500, 1500, 20, 0.6f, 0}});
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return;
+    SDL_AudioSpec want, have;
+    SDL_zero(want);
+    want.freq = AUDIO_HZ; want.format = AUDIO_S16SYS; want.channels = 1; want.samples = 1024; want.callback = nullptr;
+    audioDev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+    if (audioDev) SDL_PauseAudioDevice(audioDev, 0);
+}
+static void playSfx(int id) {
+    if (!soundOn || !audioDev || id < 0 || id >= SFX_COUNT || sfxBuf[id].empty()) return;
+    if (SDL_GetQueuedAudioSize(audioDev) > (Uint32)AUDIO_HZ * 2) SDL_ClearQueuedAudio(audioDev);
+    SDL_QueueAudio(audioDev, sfxBuf[id].data(), (Uint32)(sfxBuf[id].size() * sizeof(Sint16)));
+}
+
+// ------------------------------------------------------------------ particles, toasts, animated background, XP
+struct Part { float x, y, vx, vy, life, max, size; Col c; bool rect; };
+static std::vector<Part> parts;
+static void spawnBurst(float x, float y, int n, Col c, float speed = 260) {
+    for (int i = 0; i < n; i++) {
+        float a = (float)(rngNext() % 6283) / 1000.0f, sp = speed * (0.35f + (rngNext() % 100) / 100.0f);
+        parts.push_back({x, y, cosf(a) * sp, sinf(a) * sp - 60, 0.0f, 0.55f + (rngNext() % 50) / 100.0f, 3.0f + (rngNext() % 4), c, false});
+    }
+}
+static void spawnConfetti(float x0, float x1, int n) {
+    static const Col cols[6] = {{255, 214, 64, 255}, {255, 120, 120, 255}, {110, 200, 255, 255}, {160, 230, 110, 255}, {220, 140, 255, 255}, {255, 160, 70, 255}};
+    for (int i = 0; i < n; i++)
+        parts.push_back({x0 + (x1 - x0) * (rngNext() % 1000) / 1000.0f, -10.0f - (rngNext() % 200), ((int)(rngNext() % 200) - 100) * 0.6f, 120.0f + rngNext() % 160, 0.0f, 2.4f + (rngNext() % 100) / 100.0f, 7.0f + rngNext() % 5, cols[rngNext() % 6], true});
+}
+static Uint32 lastFrameT = 0;
+static void updateParticles() {
+    Uint32 now = SDL_GetTicks();
+    float dt = lastFrameT ? std::min(0.05f, (now - lastFrameT) / 1000.0f) : 0.016f;
+    lastFrameT = now;
+    for (auto& p : parts) { p.life += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += (p.rect ? 90.0f : 420.0f) * dt; }
+    parts.erase(std::remove_if(parts.begin(), parts.end(), [](const Part& p) { return p.life >= p.max; }), parts.end());
+}
+static void drawParticles() {
+    for (auto& p : parts) {
+        float k = 1.0f - p.life / p.max;
+        int a = (int)(255 * std::min(1.0f, k * 2.0f));
+        if (p.rect) fillRect(p.x, p.y, p.size, p.size * 1.5f, p.c, a);
+        else fillCircle(p.x, p.y, p.size * (0.4f + k * 0.6f), p.c, a);
+    }
+}
+
+struct Toast { std::string title, sub; };
+static std::vector<Toast> toastQ;
+static Uint32 toastT0 = 0;
+static void pushToast(const std::string& t, const std::string& sub = "") { toastQ.push_back({t, sub}); }
+static void drawToast() {
+    if (toastQ.empty()) return;
+    Uint32 now = SDL_GetTicks();
+    if (!toastT0) toastT0 = now;
+    float t = (now - toastT0) / 1000.0f, total = 3.2f;
+    if (t >= total) { toastQ.erase(toastQ.begin()); toastT0 = 0; return; }
+    float slide = t < 0.35f ? t / 0.35f : (t > total - 0.35f ? (total - t) / 0.35f : 1.0f);
+    slide = 1 - (1 - slide) * (1 - slide);
+    const Toast& q = toastQ[0];
+    float w = 440, h = q.sub.empty() ? 64 : 84, x = W / 2 - w / 2, y = -h + (h + 14) * slide;
+    softShadow(x, y, w, h, 18, 5);
+    roundRect(x, y, w, h, 18, {30, 29, 27, 250});
+    roundRect(x, y, 8, h, 4, C_GREEN);
+    drawStar(x + 40, y + h / 2, 18, C_AMBER);
+    drawText(fMid, q.title, (int)x + 74, (int)y + (q.sub.empty() ? 16 : 12), C_TEXT, 0, (int)w - 90);
+    if (!q.sub.empty()) drawText(fSml, q.sub, (int)x + 74, (int)y + 48, C_DIM, 0, (int)w - 90);
+}
+
+static int levelOf(int x) { int l = 1; while (x >= 50 * l * l) l++; return l; }
+static float levelFrac(int x) { int l = levelOf(x), lo = 50 * (l - 1) * (l - 1), hi = 50 * l * l; return (float)(x - lo) / (hi - lo); }
+static int solvedTotal() { int n = 0; for (char c : pzSolved) n += c ? 1 : 0; return n; }
+static int lessonsTotal() { int n = 0; for (char c : lsSolved) n += c ? 1 : 0; return n; }
+
+static void unlockAch(int i) {
+    if (achMask & (1 << i)) return;
+    achMask |= (1 << i);
+    std::string raw = tr(S_A0 + i);
+    size_t bar = raw.find('|');
+    pushToast(tr(S_ACHUNLOCK), bar == std::string::npos ? raw : raw.substr(0, bar));
+    playSfx(SFX_LEVEL);
+    spawnBurst(W / 2.0f, 40, 26, C_AMBER, 300);
+}
+static void checkAch() {
+    if (solvedTotal() >= 10) unlockAch(3);
+    if (solvedTotal() >= 50) unlockAch(4);
+    if (curStreak() >= 3) unlockAch(5);
+    if (rushBest >= 10) unlockAch(6);
+    if (lessonsTotal() >= NLESSONS) unlockAch(7);
+}
+static void addXP(int n) {
+    if (n <= 0) return;
+    int before = levelOf(xp);
+    xp += n;
+    int after = levelOf(xp);
+    if (after > before) { pushToast(tr(S_LEVELUP), trf(S_LEVEL, std::to_string(after))); playSfx(SFX_LEVEL); spawnConfetti(300, 980, 60); }
+    checkAch();
+}
+
+static void drawBackground() {
+    float t = SDL_GetTicks() / 1000.0f;
+    Col ac = C_GREEN;
+    fillCircle(180 + 90 * sinf(t * 0.13f), 150 + 60 * cosf(t * 0.11f), 330, ac, 30);
+    fillCircle(1120 + 80 * cosf(t * 0.09f), 600 + 50 * sinf(t * 0.14f), 300, ac, 26);
+    for (int i = 0; i < 9; i++) {
+        float sp = 14.0f + (i * 7) % 11, size = 70.0f + (i * 37) % 60;
+        float y = (float)H + 90 - fmodf(t * sp + i * 131.0f, (float)H + 180.0f);
+        float x = 40.0f + (i * 149) % (W - 80) + 22.0f * sinf(t * 0.4f + i);
+        drawPiece(i & 1, 1 + (i * 5) % 6, x, y, size, 30, false, 14.0 * sin(t * 0.3 + i));
+    }
+}
+
+enum Screen { SCR_MENU, SCR_GAME, SCR_SETTINGS, SCR_LEARN, SCR_PLIST, SCR_LLIST, SCR_PUZZLE, SCR_PROFILE };
 static Screen screen = SCR_MENU;
 static int menuSel = 6;
 static int botIdx = 6;
@@ -479,8 +636,15 @@ struct Game {
     int result = 0;         // 0 ongoing, 1 white wins, 2 black wins, 3 draw
     int reasonId = -1;      // Str id of the game-end reason
     int gen = 0;
+    int ms[2] = {0, 0};     // clocks (white, black) in ms; ms0 == 0 means no clock
+    int ms0 = 0;
+    bool rewarded = false;  // XP / stats already granted for this game
+    int fbQ = -1, fbPly = -1, fbLoss = 0; // coach review of the human's last analysed move
 };
 static Game G;
+static bool fxOn = true;                       // sounds + particles (off in screenshot mode)
+static bool pendOn = false; static Pos pendPos; static Move pendMove = {0, 0, 0}; static int pendPly = 0;
+static SDL_Rect sqRect(int sq);
 
 static int selSq = -1;
 static std::vector<Move> selMoves;
@@ -597,6 +761,8 @@ static void newGame() {
     G.hist.push_back(startPos());
     G.hm.push_back(0);
     G.gen++;
+    G.ms0 = CLOCK_MS[clockIdx]; G.ms[0] = G.ms[1] = G.ms0;
+    G.rewarded = false; G.fbQ = -1; G.fbPly = -1; pendOn = false;
     clearSel();
     hintValid = false;
     hintFrom = -1;
@@ -609,6 +775,8 @@ static void playMove(const Move& m) {
     if (screen == SCR_PUZZLE && !taskInternal) { taskTry(m); return; }
     hintFrom = -1;
     const Pos& p = cur();
+    bool isCap = p.b[m.to] != 0 || (abs(p.b[m.from]) == 1 && (m.from % 8) != (m.to % 8));
+    if (screen == SCR_GAME && !G.two && coachOn && p.wtm == G.humanWhite) { pendOn = true; pendPos = p; pendMove = m; pendPly = (int)G.mv.size(); }
     bool reset = abs(p.b[m.from]) == 1 || p.b[m.to] != 0;
     std::string s = toSan(p, m);
     Pos n = makeMove(p, m);
@@ -622,6 +790,10 @@ static void playMove(const Move& m) {
     bool slide = !(G.two && orient == OR_AUTO);   // the board turns around in auto-flip, so no slide there
     anim.on = slide; anim.from = m.from; anim.to = m.to; anim.t0 = SDL_GetTicks();
     updateResult();
+    if (fxOn && (screen == SCR_GAME || screen == SCR_PUZZLE)) {
+        playSfx(inCheck(cur()) ? SFX_CHECK : isCap ? SFX_CAPTURE : SFX_MOVE);
+        if (isCap) { SDL_Rect r = sqRect(m.to); spawnBurst(r.x + SQ / 2.0f, r.y + SQ / 2.0f, 16, p.wtm ? Col{240, 240, 236, 255} : Col{70, 68, 64, 255}); }
+    }
 }
 
 static bool humanTurn() { return G.result == 0 && (G.two || cur().wtm == G.humanWhite); }
@@ -654,14 +826,30 @@ struct Job {
     Pos pos;
     int depth = 1, noise = 0, rnd = 0;
     Move res = {0, 0, 0};
+    bool analyze = false; Pos anPos; Move anMove = {0, 0, 0}; int anPly = 0, q = -1, loss = 0;
     SDL_atomic_t done;
     SDL_Thread* th = nullptr;
     Uint32 start = 0;
 };
 static Job J;
 
+// coach review: how much worse was the played move than the best one (depth-3 search, centipawns)
+static void analyzeMove(const Pos& p, const Move& m, int& q, int& loss) {
+    std::vector<Move> ms; legalMoves(p, ms);
+    int best = -1000000, played = -1000000;
+    for (auto& x : ms) {
+        int sc = -nega(makeMove(p, x), 2, -100000, 100000, 1);
+        sc = std::max(-3000, std::min(3000, sc));
+        if (sc > best) best = sc;
+        if (x.from == m.from && x.to == m.to && x.promo == m.promo) played = sc;
+    }
+    loss = std::max(0, best - played);
+    q = loss <= 8 ? 0 : loss <= 30 ? 1 : loss <= 70 ? 2 : loss <= 150 ? 3 : loss <= 320 ? 4 : 5;
+}
+
 static int jobMain(void* p) {
     Job* j = (Job*)p;
+    if (j->analyze) analyzeMove(j->anPos, j->anMove, j->q, j->loss);
     j->res = bestMove(j->pos, j->depth, j->noise, j->rnd);
     SDL_AtomicSet(&j->done, 1);
     return 0;
@@ -670,6 +858,9 @@ static int jobMain(void* p) {
 static void startJob(int kind, int depth, int noise, int rnd) {
     J.active = true; J.kind = kind; J.gen = G.gen; J.pos = cur();
     J.depth = depth; J.noise = noise; J.rnd = rnd;
+    J.analyze = (kind == 0 && pendOn); J.q = -1;
+    if (J.analyze) { J.anPos = pendPos; J.anMove = pendMove; J.anPly = pendPly; }
+    pendOn = false;
     SDL_AtomicSet(&J.done, 0);
     J.start = SDL_GetTicks();
     J.th = SDL_CreateThreadWithStackSize(jobMain, "think", 1 << 20, &J);
@@ -684,6 +875,10 @@ static void updateJobs() {
             J.th = nullptr;
             J.active = false;
             if (J.gen == G.gen && G.result == 0) {
+                if (J.kind == 0 && J.analyze && J.q >= 0) {
+                    G.fbQ = J.q; G.fbLoss = J.loss; G.fbPly = J.anPly;
+                    if (fxOn) playSfx(J.q <= 1 ? SFX_GOOD : J.q >= 4 ? SFX_BAD : SFX_TICK);
+                }
                 if (J.kind == 0) playMove(J.res);
                 else { hintMv = J.res; hintValid = true; hintSan = toSan(cur(), hintMv); }
             }
@@ -701,9 +896,83 @@ static void requestHint() {
     startJob(1, 4, 0, 0);
 }
 
+// ------------------------------------------------------------------ clocks, game-end rewards, opening names
+
+static Uint32 lastClockT = 0;
+static void updateClock() {
+    Uint32 now = SDL_GetTicks();
+    int dt = lastClockT ? (int)std::min<Uint32>(250, now - lastClockT) : 0;
+    lastClockT = now;
+    if (screen != SCR_GAME || G.ms0 <= 0 || G.result != 0 || G.hist.size() < 3) return;
+    int side = cur().wtm ? 0 : 1;
+    G.ms[side] -= dt;
+    if (G.ms[side] <= 0) {
+        G.ms[side] = 0;
+        G.result = side == 0 ? 2 : 1;
+        G.reasonId = S_TIMEOUT;
+        G.gen++;
+    }
+}
+
+static void updateGameEnd() {
+    if (screen != SCR_GAME || G.result == 0 || G.rewarded) return;
+    G.rewarded = true;
+    if (G.two) {
+        unlockAch(8);
+        addXP(15);
+        if (fxOn) { playSfx(SFX_WIN); spawnConfetti(BX, BX + 8 * SQ, 50); }
+        saveSettings();
+        return;
+    }
+    const Bot& b = BOTS[botIdx];
+    bool won = G.result != 3 && ((G.result == 1) == G.humanWhite);
+    stPlayed++;
+    int gain;
+    if (G.result == 3) { stDrawn++; gain = 10 + b.elo / 100; if (fxOn) playSfx(SFX_DRAW); }
+    else if (won) {
+        stWon++; gain = 20 + b.elo / 20 + (G.ms0 > 0 ? 10 : 0);
+        unlockAch(0);
+        if (b.elo >= 1200) unlockAch(1);
+        if (G.reasonId == S_MATE) unlockAch(2);
+        if (G.ms0 > 0) unlockAch(9);
+        if (fxOn) { playSfx(SFX_WIN); spawnConfetti(BX, BX + 8 * SQ, 70); }
+    } else { stLost++; gain = 5; if (fxOn) playSfx(SFX_LOSE); }
+    addXP(gain);
+    pushToast(trf(S_XPGAIN, std::to_string(gain)));
+    saveSettings();
+}
+
+struct OpeningDef { const char* seq; const char* name; };
+static const OpeningDef OPENINGS[] = {
+    {"e2e4", "King's Pawn Opening"}, {"d2d4", "Queen's Pawn Opening"}, {"c2c4", "English Opening"}, {"g1f3", "Reti Opening"},
+    {"f2f4", "Bird's Opening"}, {"b2b3", "Nimzo-Larsen Attack"}, {"g2g3", "King's Fianchetto Opening"},
+    {"e2e4 e7e5", "King's Pawn Game"}, {"e2e4 e7e5 g1f3", "King's Knight Opening"}, {"e2e4 e7e5 g1f3 b8c6", "King's Knight Opening"},
+    {"e2e4 e7e5 g1f3 b8c6 f1b5", "Ruy Lopez"}, {"e2e4 e7e5 g1f3 b8c6 f1b5 a7a6", "Ruy Lopez: Morphy Defense"},
+    {"e2e4 e7e5 g1f3 b8c6 f1c4", "Italian Game"}, {"e2e4 e7e5 g1f3 b8c6 f1c4 f8c5", "Giuoco Piano"},
+    {"e2e4 e7e5 g1f3 b8c6 f1c4 g8f6", "Two Knights Defense"}, {"e2e4 e7e5 g1f3 b8c6 d2d4", "Scotch Game"},
+    {"e2e4 e7e5 g1f3 g8f6", "Petrov's Defense"}, {"e2e4 e7e5 f1c4", "Bishop's Opening"}, {"e2e4 e7e5 f2f4", "King's Gambit"},
+    {"e2e4 e7e5 b1c3", "Vienna Game"}, {"e2e4 c7c5", "Sicilian Defense"}, {"e2e4 c7c5 g1f3 d7d6", "Sicilian Defense: Open"},
+    {"e2e4 c7c5 g1f3 b8c6", "Sicilian Defense: Old Sicilian"}, {"e2e4 e7e6", "French Defense"}, {"e2e4 c7c6", "Caro-Kann Defense"},
+    {"e2e4 d7d5", "Scandinavian Defense"}, {"e2e4 d7d6", "Pirc Defense"}, {"e2e4 g7g6", "Modern Defense"}, {"e2e4 g8f6", "Alekhine's Defense"},
+    {"d2d4 d7d5", "Queen's Pawn Game"}, {"d2d4 d7d5 c2c4", "Queen's Gambit"}, {"d2d4 d7d5 c2c4 e7e6", "Queen's Gambit Declined"},
+    {"d2d4 d7d5 c2c4 d5c4", "Queen's Gambit Accepted"}, {"d2d4 d7d5 c1f4", "London System"}, {"d2d4 g8f6", "Indian Defense"},
+    {"d2d4 g8f6 c2c4 g7g6", "King's Indian Defense"}, {"d2d4 g8f6 c1g5", "Trompowsky Attack"},
+    {"d2d4 g8f6 c2c4 e7e6 b1c3 f8b4", "Nimzo-Indian Defense"}, {"d2d4 f7f5", "Dutch Defense"}, {"c2c4 e7e5", "English Opening: Reversed Sicilian"},
+};
+static std::string openingName() {
+    std::string seq;
+    for (size_t i = 0; i < G.mv.size() && i < 12; i++) { if (i) seq += ' '; seq += uciOf(G.mv[i]); }
+    const char* best = nullptr; size_t bl = 0;
+    for (auto& o : OPENINGS) {
+        size_t l = strlen(o.seq);
+        if (l > bl && seq.compare(0, l, o.seq) == 0 && (seq.size() == l || seq[l] == ' ')) { best = o.name; bl = l; }
+    }
+    return best ? best : "";
+}
+
 // ------------------------------------------------------------------ layout & buttons
 
-enum Btn { B_HINT, B_UNDO, B_NEW, B_MENU, M_WHITE, M_BLACK, M_TWO, M_SETTINGS, M_PLAY, B_BACK, B_COUNT };
+enum Btn { B_HINT, B_UNDO, B_NEW, B_MENU, M_WHITE, M_BLACK, M_TWO, M_SETTINGS, M_PLAY, B_BACK, M_CLOCK, B_COUNT };
 static SDL_Rect btnRect[B_COUNT];
 
 static void layoutButtons() {
@@ -711,8 +980,9 @@ static void layoutButtons() {
     for (int i = 0; i < 4; i++) btnRect[i] = {PX + 24 + i * (bw + 12), 604, bw, 60};
     btnRect[M_WHITE]    = {PX + 140, 504, 178, 48};
     btnRect[M_BLACK]    = {PX + 326, 504, 178, 48};
-    btnRect[M_TWO]      = {PX + 24, 560, 240, 48};
-    btnRect[M_SETTINGS] = {PX + 272, 560, 232, 48};
+    btnRect[M_TWO]      = {PX + 24, 560, 188, 48};
+    btnRect[M_CLOCK]    = {PX + 220, 560, 204, 48};
+    btnRect[M_SETTINGS] = {PX + 432, 560, 80, 48};
     btnRect[M_PLAY]     = {PX + 24, 618, 480, 56};
     btnRect[B_BACK]     = {PX + 24, 618, 480, 56};
 }
@@ -721,7 +991,8 @@ static void layoutButtons() {
 static SDL_Rect cardRect(int i) { return {PX + 24 + (i % 2) * 244, 126 + (i / 2) * 62, 236, 56}; }
 static SDL_Rect themeRect(int i) { return {PX + 24 + (i % 2) * 244, 176 + (i / 2) * 62, 236, 56}; }
 static SDL_Rect langRect(int i) { return {PX + 24 + (i % 2) * 244, 176 + (i / 2) * 54, 236, 48}; }
-static SDL_Rect tabRect(int i) { return {PX + 24 + i * 244, 124, 236, 40}; }
+static SDL_Rect tabRect(int i) { return {PX + 24 + i * 165, 124, 158, 40}; }
+static SDL_Rect optRect(int i) { return {PX + 24, 184 + i * 76, PW - 48, 64}; }
 
 static SDL_Rect promoPanel() { return {BX + 56, BY + 192, 464, 192}; }
 static bool promoRotated() { return tabletop() && !cur().wtm; }
@@ -772,6 +1043,7 @@ static void pressButton(int b) {
     case M_BLACK: G.humanWhite = false; break;
     case M_TWO: startGame(true); break;
     case M_SETTINGS: screen = SCR_SETTINGS; break;
+    case M_CLOCK: clockIdx = (clockIdx + 1) % NCLOCK; saveSettings(); break;
     case M_PLAY: startGame(false); break;
     case B_BACK: saveSettings(); screen = SCR_MENU; break;
     }
@@ -808,21 +1080,30 @@ static void boardSelect(int sq) {
 
 static void setTheme(int i) { applyTheme(i); }
 static void setLang(int i) { applyLanguage(i); }
-static int setFocus = 0; // settings: 0 = themes list, 1 = language list
+static int setFocus = 0; // settings: 0 = themes, 1 = languages, 2 = options
+static int optSel = 0;
 
 static void onTap(int x, int y) {
     showCursor = false;
     if (screen == SCR_LEARN || screen == SCR_PLIST || screen == SCR_LLIST) { learnTap(x, y); return; }
+    if (screen == SCR_PROFILE) {
+        if (hit(homeTabRect(0), x, y)) screen = SCR_MENU;
+        else if (hit(homeTabRect(1), x, y)) screen = SCR_LEARN;
+        return;
+    }
     if (screen == SCR_MENU) {
         if (hit(homeTabRect(1), x, y)) { screen = SCR_LEARN; return; }
+        if (hit(homeTabRect(2), x, y)) { screen = SCR_PROFILE; return; }
         for (int i = 0; i < NBOTS; i++)
             if (hit(cardRect(i), x, y)) { if (menuSel == i) startGame(false); else menuSel = i; return; }
-        for (int b : {M_WHITE, M_BLACK, M_TWO, M_SETTINGS, M_PLAY}) if (hit(btnRect[b], x, y)) { pressButton(b); return; }
+        for (int b : {M_WHITE, M_BLACK, M_TWO, M_CLOCK, M_SETTINGS, M_PLAY}) if (hit(btnRect[b], x, y)) { pressButton(b); return; }
         return;
     }
     if (screen == SCR_SETTINGS) {
-        for (int i = 0; i < 2; i++) if (hit(tabRect(i), x, y)) { setFocus = i; return; }
-        if (setFocus == 0) { for (int i = 0; i < NTHEMES; i++) if (hit(themeRect(i), x, y)) { setTheme(i); saveSettings(); return; } }
+        for (int i = 0; i < 3; i++) if (hit(tabRect(i), x, y)) { setFocus = i; return; }
+        if (setFocus == 2) {
+            for (int i = 0; i < 2; i++) if (hit(optRect(i), x, y)) { optSel = i; if (i == 0) soundOn = !soundOn; else coachOn = !coachOn; saveSettings(); if (i == 0) playSfx(SFX_GOOD); return; }
+        } else if (setFocus == 0) { for (int i = 0; i < NTHEMES; i++) if (hit(themeRect(i), x, y)) { setTheme(i); saveSettings(); return; } }
         else { for (int i = 0; i < NLANGS; i++) if (hit(langRect(i), x, y)) { setLang(i); saveSettings(); return; } }
         if (hit(btnRect[B_BACK], x, y)) pressButton(B_BACK);
         return;
@@ -845,7 +1126,11 @@ static void doAct(int a) {
     if (a == A_ZR) { applyTheme(themeIdx + 1); saveSettings(); return; }
     if (screen == SCR_LEARN || screen == SCR_PLIST || screen == SCR_LLIST) { learnAct(a); return; }
     if (screen == SCR_PUZZLE && a == A_MINUS) { pressButton(B_NEW); return; }
-    if (a == A_L || a == A_R) { if (screen == SCR_MENU) screen = SCR_LEARN; return; }
+    if (screen == SCR_PROFILE) {
+        if (a == A_L) screen = SCR_LEARN; else if (a == A_R || a == A_B || a == A_A) screen = SCR_MENU;
+        return;
+    }
+    if (a == A_L || a == A_R) { if (screen == SCR_MENU) screen = (a == A_L) ? SCR_PROFILE : SCR_LEARN; return; }
     if (screen == SCR_MENU) {
         int r = menuSel / 2, c = menuSel % 2;
         switch (a) {
@@ -857,13 +1142,21 @@ static void doAct(int a) {
         case A_X: G.humanWhite = !G.humanWhite; return;
         case A_Y: screen = SCR_SETTINGS; return;
         case A_MINUS: startGame(true); return;
+        case A_ZL: clockIdx = (clockIdx + 1) % NCLOCK; saveSettings(); return;
         default: return;
         }
         menuSel = r * 2 + c;
         return;
     }
     if (screen == SCR_SETTINGS) {
-        if (a == A_A || a == A_B) { pressButton(B_BACK); return; }
+        if (a == A_B || (a == A_A && setFocus != 2)) { pressButton(B_BACK); return; }
+        if (setFocus == 2) {
+            if (a == A_UP) optSel = 0;
+            else if (a == A_DOWN) optSel = 1;
+            else if (a == A_LEFT) setFocus = 1;
+            else if (a == A_A) { if (optSel == 0) soundOn = !soundOn; else coachOn = !coachOn; saveSettings(); if (optSel == 0) playSfx(SFX_GOOD); }
+            return;
+        }
         if (setFocus == 0) {
             int i = themeIdx;
             if (a == A_UP && i >= 2) i -= 2;
@@ -876,7 +1169,7 @@ static void doAct(int a) {
             if (a == A_UP && i >= 2) i -= 2;
             else if (a == A_DOWN && i + 2 < NLANGS) i += 2;
             else if (a == A_LEFT) { if (i % 2) i -= 1; else setFocus = 0; }
-            else if (a == A_RIGHT && i % 2 == 0 && i + 1 < NLANGS) i += 1;
+            else if (a == A_RIGHT) { if (i % 2 == 0 && i + 1 < NLANGS) i += 1; else setFocus = 2; }
             if (i != langIdx) { setLang(i); saveSettings(); }
         }
         return;
@@ -915,7 +1208,7 @@ static void doAct(int a) {
 
 // ------------------------------------------------------------------ icons & buttons
 
-enum Icon { I_NONE, I_BULB, I_UNDO, I_PLUS, I_GRID, I_PLAY, I_WHITE, I_BLACK, I_TWO, I_GEAR, I_FLIP, I_BACK };
+enum Icon { I_NONE, I_BULB, I_UNDO, I_PLUS, I_GRID, I_PLAY, I_WHITE, I_BLACK, I_TWO, I_GEAR, I_FLIP, I_BACK, I_CLOCK };
 
 static void drawIcon(int id, float cx, float cy, Col c) {
     switch (id) {
@@ -970,6 +1263,11 @@ static void drawIcon(int id, float cx, float cy, Col c) {
             flushTris(v);
         }
         break;
+    case I_CLOCK:
+        ringCircle(cx, cy, 10, 3, c);
+        fillRect(cx - 1.5f, cy - 7, 3, 8, c);
+        fillRect(cx - 1.5f, cy - 1.5f, 7, 3, c);
+        break;
     case I_FLIP: {
         std::vector<SDL_Vertex> v;
         addTri(v, {cx - 4, cy - 10}, {cx - 10, cy - 1}, {cx + 2, cy - 1}, c);
@@ -991,6 +1289,7 @@ static void drawButton(const SDL_Rect& r, const std::string& label, int icon, in
     }
     roundRect((float)r.x, r.y + 3.f, (float)r.w, r.h - 3.f, 10, edge);
     roundRect((float)r.x, (float)r.y, (float)r.w, r.h - 3.f, 10, face);
+    if (icon && label.empty()) { drawIcon(icon, r.x + r.w / 2.0f, r.y + (r.h - 3) / 2.0f, txt); return; }
     int iw = icon ? 28 : 0;
     int maxT = r.w - 20 - iw;
     int tw = std::min(textW(f, label), maxT);
@@ -1007,6 +1306,25 @@ static void pieceCounts(const Pos& p, int cnt[2][7]) {
     for (int i = 0; i < 64; i++) if (p.b[i]) cnt[p.b[i] > 0 ? 0 : 1][abs(p.b[i])]++;
 }
 static int matSum(const int c[7]) { return c[1] * 1 + c[2] * 3 + c[3] * 3 + c[4] * 5 + c[5] * 9; }
+
+static void drawClockPill(float xr, float y, int ms, bool active) {
+    char b[16];
+    if (ms < 10000) snprintf(b, sizeof b, "0:%04.1f", ms / 1000.0); else snprintf(b, sizeof b, "%d:%02d", ms / 60000, (ms / 1000) % 60);
+    float w = 96, h = 32;
+    bool low = ms < 10000;
+    roundRect(xr - w, y, w, h, 8, active ? (low ? Col{196, 64, 58, 255} : Col{236, 234, 230, 255}) : Col{26, 25, 23, 255});
+    drawText(fSml, b, (int)(xr - w / 2), (int)(y + (h - textH(fSml)) / 2), active ? (low ? Col{255, 255, 255, 255} : Col{34, 32, 30, 255}) : (low ? C_RED : C_DIM), 1, (int)w - 8);
+}
+
+static const Col QCOL[6] = {{120, 190, 60, 255}, {70, 160, 255, 255}, {150, 200, 100, 255}, {246, 190, 70, 255}, {240, 140, 50, 255}, {226, 70, 64, 255}};
+static const char* QSYM[6] = {"", "!", "", "?!", "?", "??"};
+static void drawQBadge(float cx, float cy, int q) {
+    fillCircle(cx, cy, 15, {0, 0, 0, 255}, 70);
+    fillCircle(cx, cy, 13, QCOL[q]);
+    if (q == 0) drawStar(cx, cy + 1, 8, {255, 255, 255, 255});
+    else if (q == 2) drawCheck(cx, cy, 11, {255, 255, 255, 255});
+    else drawText(fTiny, QSYM[q], (int)cx, (int)cy - textH(fTiny) / 2, {255, 255, 255, 255}, 1);
+}
 
 static void drawBoard() {
     const Pos& p = cur();
@@ -1059,13 +1377,18 @@ static void drawBoard() {
         int v = p.b[sq];
         if (!v || (anim.on && sq == anim.to)) continue;
         SDL_Rect r = sqRect(sq);
-        drawPiece(v > 0 ? 0 : 1, abs(v), (float)r.x, (float)r.y, (float)SQ, 255, true, (v < 0 && rotBlack) ? 180.0 : 0.0);
+        if (sq == selSq) drawPiece(v > 0 ? 0 : 1, abs(v), r.x - 3.0f, r.y - 7.0f, SQ + 6.0f, 255, true, (v < 0 && rotBlack) ? 180.0 : 0.0);
+        else drawPiece(v > 0 ? 0 : 1, abs(v), (float)r.x, (float)r.y, (float)SQ, 255, true, (v < 0 && rotBlack) ? 180.0 : 0.0);
     }
     if (anim.on) {
         SDL_Rect a = sqRect(anim.from), b = sqRect(anim.to);
         float e = 1 - powf(1 - animT, 3);
         int v = p.b[anim.to];
         if (v) drawPiece(v > 0 ? 0 : 1, abs(v), a.x + (b.x - a.x) * e, a.y + (b.y - a.y) * e, (float)SQ, 255, true, (v < 0 && rotBlack) ? 180.0 : 0.0);
+    }
+    if (screen == SCR_GAME && !G.two && G.fbQ >= 0 && G.fbPly >= 0 && G.fbPly < (int)G.mv.size() && G.fbPly >= (int)G.mv.size() - 2) {
+        SDL_Rect r = sqRect(G.mv[G.fbPly].to);
+        drawQBadge(r.x + SQ - 12.0f, r.y + 13.0f, G.fbQ);
     }
     // hint
     if (hintValid) {
@@ -1182,10 +1505,12 @@ static void drawSideStrip(int color, int y, bool rot, const int cnt[2][7], int a
     } else if (mine) {
         if (inCheck(cur())) { st = tr(S_CHECK); sc = C_RED; } else st = tr(S_YOURMOVE);
     }
+    int re = w - 20 - (G.ms0 > 0 ? 112 : 0);
+    if (G.ms0 > 0) drawClockPill((float)(w - 10), 10, G.ms[color], G.result == 0 && mine && G.hist.size() >= 3);
     if (!st.empty()) {
-        int tw = std::min(textW(fSml, st), 240);
-        drawText(fSml, st, w - 20, 14, sc, 2, 240);
-        fillCircle((float)(w - 20 - tw - 14), 26, 6, sc);
+        int tw = std::min(textW(fSml, st), 190);
+        drawText(fSml, st, re, 14, sc, 2, 190);
+        fillCircle((float)(re - tw - 14), 26, 6, sc);
     }
     endRT(rt, (float)BX, (float)y, w, h, rot ? 180.0 : 0.0);
 }
@@ -1211,6 +1536,15 @@ static void drawPlayerBars() {
     drawText(fSml, std::string(b.name) + "  " + std::to_string(b.elo), BX + 56, ty + 2, C_TEXT);
     drawCaptured(BX + 56, ty + 28, 20, G.humanWhite ? 0 : 1, cnt, botAdv);
     if (screen == SCR_GAME && G.result == 0 && (toMoveWhite == botWhite)) fillCircle(BX + 8 * SQ - 12, ty + 16, 5, C_AMBER);
+    {
+        bool showClk = screen == SCR_GAME ? G.ms0 > 0 : clockIdx > 0;
+        if (showClk) {
+            int mb = screen == SCR_GAME ? G.ms[botWhite ? 0 : 1] : CLOCK_MS[clockIdx];
+            drawClockPill(BX + 8 * SQ - 28, (float)ty, mb, screen == SCR_GAME && G.result == 0 && toMoveWhite == botWhite);
+            int mh = screen == SCR_GAME ? G.ms[G.humanWhite ? 0 : 1] : CLOCK_MS[clockIdx];
+            drawClockPill(BX + 8 * SQ - 28, (float)(BY + 8 * SQ + 12), mh, screen == SCR_GAME && G.result == 0 && toMoveWhite == G.humanWhite);
+        }
+    }
     int by = BY + 8 * SQ + 12;
     drawFace(BX + 24, by + 24, 21, C_GREEN, 5);
     drawText(fSml, tr(S_YOU), BX + 56, by, C_TEXT);
@@ -1229,6 +1563,9 @@ static void drawPanelFrame() {
     fillRect(PX + 28, 88, PW - 56, 1, C_LINE);
 }
 
+static void drawCoach(float cx, float cy, float r, int mood);
+static int drawWrap(TTF_Font* f, const std::string& s, int x, int y, int w, Col c, int maxLines = 6);
+
 static void drawPanel() {
     drawPanelFrame();
 
@@ -1238,12 +1575,32 @@ static void drawPanel() {
     drawText(fMid, st.title, PX + 76, 114, C_TEXT, 0, PW - 120);
     drawText(fTiny, st.sub, PX + 76, 146, C_DIM, 0, PW - 120);
 
-    drawText(fTiny, tr(S_MOVES), PX + 28, 192, C_DIM);
+    bool coachCard = !G.two && coachOn;
+    int labelY = coachCard ? 278 : 192;
+    if (coachCard) {
+        roundRect(PX + 24, 184, PW - 48, 84, 12, C_CARD2);
+        int mood = G.fbQ < 0 ? 0 : G.fbQ <= 1 ? 1 : G.fbQ == 2 ? 0 : G.fbQ == 3 ? 3 : 2;
+        drawCoach(PX + 24 + 36, 184 + 42, 26, mood);
+        int tx = PX + 24 + 76, tw = PW - 48 - 76 - 14;
+        if (G.fbQ >= 0) {
+            fillCircle(tx + 7.f, 184 + 22.f, 7, QCOL[G.fbQ]);
+            drawText(fSml, tr(S_Q0 + 2 * G.fbQ), tx + 20, 184 + 10, QCOL[G.fbQ], 0, tw - 20);
+            drawWrap(fTiny, tr(S_Q0T + 2 * G.fbQ), tx, 184 + 40, tw, C_DIM, 2);
+        } else {
+            drawWrap(fTiny, tr(S_C_HELLO), tx, 184 + 14, tw, C_DIM, 3);
+        }
+    }
+    drawText(fTiny, tr(S_MOVES), PX + 28, labelY, C_DIM);
+    {
+        std::string op = openingName();
+        if (!op.empty()) drawText(fTiny, op, PX + PW - 28, labelY, C_AMBER, 2, PW - 150);
+    }
     int plies = (int)G.san.size();
     int rows = (plies + 1) / 2;
-    int maxRows = 13, first = std::max(0, rows - maxRows);
+    int rowsY0 = labelY + 22;
+    int maxRows = (590 - rowsY0) / 29, first = std::max(0, rows - maxRows);
     for (int r = first; r < rows; r++) {
-        int y = 214 + (r - first) * 29;
+        int y = rowsY0 + (r - first) * 29;
         if ((r & 1) == 0) roundRect(PX + 24, y - 2, PW - 48, 28, 6, C_CARD2);
         drawText(fSml, std::to_string(r + 1) + ".", PX + 42, y, C_DIM);
         bool lastW = (r * 2 == plies - 1), lastB = (r * 2 + 1 == plies - 1);
@@ -1254,7 +1611,7 @@ static void drawPanel() {
             drawText(fSml, G.san[r * 2 + 1], PX + 292, y, C_TEXT);
         }
     }
-    if (plies == 0) drawText(fSml, tr(S_NOMOVES), PX + PW / 2, 380, C_DIM, 1, PW - 80);
+    if (plies == 0) drawText(fSml, tr(S_NOMOVES), PX + PW / 2, coachCard ? 430 : 380, C_DIM, 1, PW - 80);
 
     if (G.two) {
         static const int names[3] = {S_VIEW_TABLE, S_VIEW_AUTO, S_VIEW_FIXED};
@@ -1345,6 +1702,9 @@ struct Task {
     int mood = 0;               // 0 happy, 1 cheering, 2 oops, 3 thinking
     std::string say;
     bool savedSide = true;
+    bool rush = false, over = false;   // puzzle rush
+    Uint32 rushEnd = 0, nextAt = 0;
+    int lives = 3, score = 0;
 };
 static Task T;
 
@@ -1392,14 +1752,41 @@ static void taskStartCommon(int from) {
     T.oppAt = 0; T.solvedAt = 0; screen = SCR_PUZZLE; showCursor = false;
 }
 
-static void startPuzzle(int idx, int from, bool daily) {
+static void startPuzzleRaw(int idx, int from, bool daily, bool rush) {
     idx = (idx % NPUZZLES + NPUZZLES) % NPUZZLES;
     taskStartCommon(from);
+    T.rush = rush; T.nextAt = 0;
     T.type = TK_PUZZLE; T.id = idx; T.daily = daily; T.kind = PUZZLES[idx].kind; T.mode = 0; T.target = -1;
     splitSol(PUZZLES[idx].sol, T.sol);
     taskLoadPosition(PUZZLES[idx].fen);
     starSq = -1;
     setCoach(tr(T.kind == 0 ? S_C_M1 : T.kind == 1 ? S_C_M2 : S_C_START), 3);
+}
+static void startPuzzle(int idx, int from, bool daily) { startPuzzleRaw(idx, from, daily, false); }
+
+static int rushPick() {
+    int kind = T.score < 4 ? 0 : T.score < 9 ? (int)(rngNext() % 2) : (int)(rngNext() % 3);
+    int lo = kindStart[kind], hi = kindStart[kind + 1];
+    return lo + (int)(rngNext() % (uint32_t)(hi - lo));
+}
+static void rushNext() { startPuzzleRaw(rushPick(), SCR_LEARN, false, true); }
+static void startRush() {
+    T.score = 0; T.lives = 3; T.over = false;
+    rushNext();
+    T.rushEnd = SDL_GetTicks() + 180000;
+    setCoach(tr(S_RUSHINTRO), 1);
+}
+static void rushFinish(int why) { // 0 = time, 1 = out of lives
+    if (T.over) return;
+    T.over = true; T.nextAt = 0; T.oppAt = 0;
+    stPlayed += 0;
+    if (T.score > rushBest) rushBest = T.score;
+    addXP(T.score * 5);
+    if (T.score >= 10) unlockAch(6);
+    setCoach(std::string(tr(why == 0 ? S_RUSHTIME : S_RUSHLIVES)) + " " + trf(S_SCORE, std::to_string(T.score)), T.score >= 5 ? 1 : 2);
+    if (fxOn) { playSfx(T.score >= 5 ? SFX_WIN : SFX_LOSE); if (T.score >= 5) spawnConfetti(PX, PX + PW, 50); }
+    checkAch();
+    saveSettings();
 }
 
 static void startLesson(int idx, int from) {
@@ -1416,7 +1803,7 @@ static void startLesson(int idx, int from) {
 static int dailyIndex() { return (int)(((long long)todayDay() * 37 + 11) % NPUZZLES); }
 
 static void taskExit() {
-    T.active = false;
+    T.active = false; T.rush = false; T.over = false;
     starSq = -1; hintFrom = -1; hintValid = false;
     G.two = false; G.humanWhite = T.savedSide;
     newGame();
@@ -1425,24 +1812,40 @@ static void taskExit() {
 
 static void taskFinish() {
     T.solved = true; T.solvedAt = SDL_GetTicks();
+    if (fxOn) playSfx(SFX_GOOD);
     if (T.type == TK_LESSON) {
+        if (!lsSolved[T.id]) addXP(20);
         lsSolved[T.id] = 1;
         setCoach(tr(S_C_LDONE), 1);
+        if (fxOn) spawnConfetti(PX, PX + PW, 40);
+    } else if (T.rush) {
+        T.score++;
+        if (!pzSolved[T.id]) pzSolved[T.id] = 1;
+        T.nextAt = SDL_GetTicks() + 500;
+        setCoach(tr(S_C_GOOD), 1);
+        checkAch();
+        starSq = -1; hintFrom = -1; hintValid = false;
+        return;
     } else {
-        if (!T.revealed) pzSolved[T.id] = 1;
+        if (!T.revealed) {
+            if (!pzSolved[T.id]) addXP(15);
+            pzSolved[T.id] = 1;
+        }
         if (T.daily && !T.revealed) {
             int d = todayDay();
-            if (lastDay != d) { streak = (lastDay == d - 1) ? streak + 1 : 1; lastDay = d; }
+            if (lastDay != d) { streak = (lastDay == d - 1) ? streak + 1 : 1; lastDay = d; addXP(25); }
         }
         setCoach(tr(S_C_SOLVED), 1);
+        if (fxOn) spawnConfetti(PX, PX + PW, 40);
     }
+    checkAch();
     starSq = -1; hintFrom = -1; hintValid = false;
     saveSettings();
 }
 
 static void taskTry(const Move& m) {
     promoOpen = false; promoMoves.clear();
-    if (T.solved || T.oppAt) { clearSel(); return; }
+    if (T.solved || T.oppAt || T.over || T.nextAt) { clearSel(); return; }
     const Pos before = cur();
     bool ok = false;
     if (T.mode == 0) {
@@ -1455,6 +1858,11 @@ static void taskTry(const Move& m) {
     if (!ok) {
         clearSel();
         setCoach(tr(S_C_WRONG), 2);
+        if (fxOn) playSfx(SFX_BAD);
+        if (T.rush) {
+            T.lives--;
+            if (T.lives <= 0) rushFinish(1); else T.nextAt = SDL_GetTicks() + 700;
+        }
         return;
     }
     taskInternal = true; playMove(m); taskInternal = false;
@@ -1466,6 +1874,10 @@ static void taskTry(const Move& m) {
 
 static void updateTask() {
     if (screen != SCR_PUZZLE || !T.active) return;
+    if (T.rush && !T.over) {
+        if (SDL_GetTicks() >= T.rushEnd) rushFinish(0);
+        else if (T.nextAt && SDL_GetTicks() >= T.nextAt) { T.nextAt = 0; rushNext(); }
+    }
     if (T.oppAt && SDL_GetTicks() >= T.oppAt) {
         T.oppAt = 0;
         if (T.step < (int)T.sol.size()) {
@@ -1489,6 +1901,13 @@ static Move taskAnswer() {
 }
 
 static void puzzleButton(int b) {
+    if (T.rush && b != B_MENU) {
+        if (b == B_NEW) {
+            if (T.over) startRush();
+            else if (!T.nextAt && !T.oppAt) { T.lives--; if (fxOn) playSfx(SFX_BAD); if (T.lives <= 0) rushFinish(1); else rushNext(); }
+        }
+        return;
+    }
     switch (b) {
     case B_HINT: // Hint: first highlight the piece, then show the arrow
         if (T.solved || T.oppAt) break;
@@ -1515,7 +1934,7 @@ static void puzzleButton(int b) {
 }
 
 // ---- drawing: wrapped text, coach, bubbles
-static int drawWrap(TTF_Font* f, const std::string& s, int x, int y, int w, Col c, int maxLines = 6) {
+static int drawWrap(TTF_Font* f, const std::string& s, int x, int y, int w, Col c, int maxLines) {
     std::vector<std::string> lines;
     std::string cur;
     int lastSp = -1;
@@ -1592,20 +2011,20 @@ static void drawBubble(int x, int y, int w, int h, const std::string& text, TTF_
     drawWrap(f, text, x + 16, y + 12, w - 32, C_TEXT, (h - 16) / (textH(f) + 3));
 }
 
-static SDL_Rect homeTabRect(int i) { return {PX + 24 + i * 244, 94, 236, 30}; }
+static SDL_Rect homeTabRect(int i) { return {PX + 24 + i * 165, 94, 158, 30}; }
 static void drawHomeTabs(int active) {
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         SDL_Rect r = homeTabRect(i);
         bool on = (i == active);
         roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 9, on ? C_GREEN : C_CARD2);
-        drawText(fSml, tr(i == 0 ? S_PLAY : S_LEARN), r.x + r.w / 2, r.y + (r.h - textH(fSml)) / 2, on ? Col{255, 255, 255, 255} : C_DIM, 1, r.w - 20);
+        drawText(fSml, tr(i == 0 ? S_PLAY : i == 1 ? S_LEARN : S_PROFILE), r.x + r.w / 2, r.y + (r.h - textH(fSml)) / 2, on ? Col{255, 255, 255, 255} : C_DIM, 1, r.w - 16);
     }
 }
 
 static int solvedCount(int lo, int hi) { int n = 0; for (int i = lo; i < hi; i++) n += pzSolved[i] ? 1 : 0; return n; }
 static int lessonsDone() { int n = 0; for (char c : lsSolved) n += c ? 1 : 0; return n; }
 static SDL_Rect learnCard(int i) {
-    static const int ys[3] = {236, 364, 466}, hs[3] = {118, 92, 92};
+    static const int ys[4] = {228, 336, 420, 504}, hs[4] = {100, 76, 76, 76};
     return {PX + 24, ys[i], PW - 48, hs[i]};
 }
 static void drawProgress(int x, int y, int w, int done, int total) {
@@ -1618,45 +2037,52 @@ static void drawLearn() {
     drawHomeTabs(1);
     drawCoach(PX + 24 + 40, 134 + 46, 34, 0);
     drawBubble(PX + 112, 134, PW - 24 - 112 - 24 + 24, 84, tr(S_C_HELLO));
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         SDL_Rect r = learnCard(i);
         bool sel = (i == learnSel);
         if (sel) roundRect(r.x - 3.f, r.y - 3.f, r.w + 6.f, r.h + 6.f, 17, C_GREEN);
         softShadow((float)r.x, (float)r.y, (float)r.w, (float)r.h, 14, 2);
         roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 14, sel ? Col{62, 59, 55, 255} : C_CARD2);
-        float icx = r.x + 52.f, icy = r.y + r.h / 2.f;
+        float icx = r.x + 48.f, icy = r.y + r.h / 2.f;
         if (i == 0) { // calendar with today's day number
-            roundRect(icx - 30, icy - 32, 60, 64, 9, {236, 236, 232, 255});
-            roundRect(icx - 30, icy - 32, 60, 20, 9, C_GREEN);
-            fillRect(icx - 30, icy - 22, 60, 10, C_GREEN);
+            roundRect(icx - 28, icy - 30, 56, 60, 9, {236, 236, 232, 255});
+            roundRect(icx - 28, icy - 30, 56, 20, 9, C_GREEN);
+            fillRect(icx - 28, icy - 20, 56, 10, C_GREEN);
             time_t t = time(nullptr); struct tm* lt = localtime(&t);
-            drawText(fMid, std::to_string(lt ? lt->tm_mday : 1), (int)icx, (int)icy - 9, {40, 38, 36, 255}, 1);
-        } else if (i == 1) {
-            drawPiece(0, 2, icx - 34, icy - 36, 68, 255, true);
-        } else {
-            drawPiece(0, 1, icx - 34, icy - 36, 68, 255, true);
+            drawText(fMid, std::to_string(lt ? lt->tm_mday : 1), (int)icx, (int)icy - 8, {40, 38, 36, 255}, 1);
+        } else if (i == 1) drawPiece(0, 2, icx - 32, icy - 33, 64, 255, true);
+        else if (i == 2) drawPiece(0, 1, icx - 32, icy - 33, 64, 255, true);
+        else { // lightning bolt
+            std::vector<SDL_Vertex> v;
+            addTri(v, {icx + 6, icy - 32}, {icx - 20, icy + 4}, {icx - 1, icy + 4}, C_AMBER);
+            addTri(v, {icx - 6, icy + 32}, {icx + 20, icy - 6}, {icx + 1, icy - 6}, C_AMBER);
+            addTri(v, {icx + 6, icy - 32}, {icx - 1, icy + 4}, {icx + 1, icy - 6}, C_AMBER);
+            addTri(v, {icx - 6, icy + 32}, {icx + 1, icy - 6}, {icx - 1, icy + 4}, C_AMBER);
+            flushTris(v);
         }
-        int tx = r.x + 108;
-        const char* title = i == 0 ? tr(S_DAILY) : i == 1 ? tr(S_PUZZLES) : tr(S_LESSONS);
-        drawText(fMid, title, tx, r.y + 12, C_TEXT, 0, r.w - 108 - 50);
+        int tx = r.x + 100, tw = r.w - 100 - 44;
+        const char* title = i == 0 ? tr(S_DAILY) : i == 1 ? tr(S_PUZZLES) : i == 2 ? tr(S_LESSONS) : tr(S_RUSH);
+        drawText(fMid, title, tx, r.y + 8, C_TEXT, 0, i == 3 ? tw - 110 : tw);
         if (i == 0) {
-            drawText(fTiny, tr(S_DAILYSUB), tx, r.y + 42, C_DIM, 0, r.w - 108 - 20);
+            drawText(fTiny, tr(S_DAILYSUB), tx, r.y + 38, C_DIM, 0, tw);
             bool done = (lastDay == todayDay());
-            drawText(fSml, trf(S_STREAK, std::to_string(curStreak())), tx, r.y + 62, C_AMBER, 0, r.w - 108 - 20);
-            fillCircle(tx + 8.f, r.y + 98.f, 6, done ? C_GREEN : C_DIM);
-            drawText(fTiny, tr(done ? S_SOLVEDTODAY : S_NOTYET), tx + 22, r.y + 89, done ? C_GREEN : C_DIM, 0, r.w - 108 - 40);
+            drawText(fSml, trf(S_STREAK, std::to_string(curStreak())), tx, r.y + 56, C_AMBER, 0, tw);
+            fillCircle(tx + 8.f, r.y + 90.f, 5, done ? C_GREEN : C_DIM);
+            drawText(fTiny, tr(done ? S_SOLVEDTODAY : S_NOTYET), tx + 22, r.y + 81, done ? C_GREEN : C_DIM, 0, tw - 20);
         } else if (i == 1) {
-            drawText(fTiny, trf(S_PROGRESS, std::to_string(solvedCount(0, NPUZZLES)) + "/" + std::to_string(NPUZZLES)), tx, r.y + 48, C_DIM, 0, r.w - 108 - 20);
-            drawProgress(tx, r.y + 70, r.w - 108 - 24, solvedCount(0, NPUZZLES), NPUZZLES);
+            drawText(fTiny, trf(S_PROGRESS, std::to_string(solvedCount(0, NPUZZLES)) + "/" + std::to_string(NPUZZLES)), tx, r.y + 38, C_DIM, 0, tw);
+            drawProgress(tx, r.y + 60, tw, solvedCount(0, NPUZZLES), NPUZZLES);
+        } else if (i == 2) {
+            drawText(fTiny, trf(S_PROGRESS, std::to_string(lessonsDone()) + "/" + std::to_string(NLESSONS)), tx, r.y + 38, C_DIM, 0, tw);
+            drawProgress(tx, r.y + 60, tw, lessonsDone(), NLESSONS);
         } else {
-            drawText(fTiny, trf(S_PROGRESS, std::to_string(lessonsDone()) + "/" + std::to_string(NLESSONS)), tx, r.y + 48, C_DIM, 0, r.w - 108 - 20);
-            drawProgress(tx, r.y + 70, r.w - 108 - 24, lessonsDone(), NLESSONS);
+            drawText(fTiny, tr(S_RUSHSUB), tx, r.y + 40, C_DIM, 0, tw);
+            drawText(fTiny, trf(S_BEST, std::to_string(rushBest)), r.x + r.w - 44, r.y + 14, C_AMBER, 2, 120);
         }
-        // chevron
         drawLine(r.x + r.w - 30.f, icy - 9, r.x + r.w - 20.f, icy, 4, C_DIM);
         drawLine(r.x + r.w - 20.f, icy, r.x + r.w - 30.f, icy + 9, 4, C_DIM);
     }
-    drawText(fTiny, std::string("A ") + tr(S_PLAY) + "   L/R " + tr(S_PLAY) + "   B " + tr(S_BACK) + "   ZR " + tr(S_BOARDSTYLE), PX + PW / 2, 678, C_DIM, 1, PW - 40);
+    drawText(fTiny, std::string("A ") + tr(S_PLAY) + "   L/R " + tr(S_PROFILE) + "   B " + tr(S_BACK) + "   ZR " + tr(S_BOARDSTYLE), PX + PW / 2, 678, C_DIM, 1, PW - 40);
 }
 
 static SDL_Rect kindTab(int i) { return {PX + 24 + i * 164, 124, 160, 40}; }
@@ -1708,7 +2134,7 @@ static void drawLlist() {
 }
 
 static void drawConfetti() {
-    if (!T.solved) return;
+    if (!T.solved || T.rush) return;
     float t = (SDL_GetTicks() - T.solvedAt) / 1000.0f;
     if (t > 3.2f) return;
     static const Col cols[5] = {{255, 214, 64, 255}, {255, 120, 120, 255}, {110, 200, 255, 255}, {160, 230, 110, 255}, {220, 140, 255, 255}};
@@ -1727,14 +2153,28 @@ static void drawConfetti() {
 static void drawPuzzle() {
     drawPanelFrame();
     std::string title;
-    if (T.type == TK_LESSON) title = trf(S_LESSON, std::to_string(T.id + 1)) + " - " + tr(LESSONS[T.id].titleStr);
+    if (T.rush) title = tr(S_RUSH);
+    else if (T.type == TK_LESSON) title = trf(S_LESSON, std::to_string(T.id + 1)) + " - " + tr(LESSONS[T.id].titleStr);
     else if (T.daily) title = tr(S_DAILY);
     else title = std::string(tr(S_PK0 + T.kind)) + "  #" + std::to_string(T.id - kindStart[T.kind] + 1);
     drawText(fSml, title, PX + 28, 96, C_DIM, 0, PW - 56);
     drawCoach(PX + 24 + 44, 126 + 70, 40, T.mood);
     drawBubble(PX + 124, 126, PW - 24 - 124, 150, T.say, fMid);
     int ny = 296;
-    if (!T.solved) {
+    if (T.rush) {
+        int left = T.over ? 0 : (int)std::max<int>(0, (int)(T.rushEnd - SDL_GetTicks()));
+        roundRect(PX + 24, ny, PW - 48, 72, 12, C_CARD2);
+        char tb[16]; snprintf(tb, sizeof tb, "%d:%02d", left / 60000, (left / 1000) % 60);
+        drawText(fBig, tb, PX + 44, ny + 8, left < 15000 ? C_RED : C_TEXT, 0, 160);
+        for (int i = 0; i < 3; i++) {
+            float hx = PX + PW - 60.f - i * 40, hy = ny + 28.f;
+            Col hc = (2 - i) < T.lives ? C_RED : Col{70, 67, 63, 255};
+            fillCircle(hx - 7, hy - 4, 9, hc); fillCircle(hx + 7, hy - 4, 9, hc);
+            std::vector<SDL_Vertex> v; addTri(v, {hx - 15.5f, hy - 1}, {hx + 15.5f, hy - 1}, {hx, hy + 16}, hc); flushTris(v);
+        }
+        roundRect(PX + 44, ny + 58.f, PW - 88, 6, 3, C_LINE);
+        roundRect(PX + 44, ny + 58.f, std::max(6.f, (PW - 88) * left / 180000.0f), 6, 3, left < 15000 ? C_RED : C_GREEN);
+    } else if (!T.solved) {
         bool w = cur().wtm;
         roundRect(PX + 24, ny, PW - 48, 72, 12, C_CARD2);
         drawPiece(w ? 0 : 1, 6, PX + 34.f, ny + 2.f, 66, 255, true);
@@ -1755,17 +2195,19 @@ static void drawPuzzle() {
         int cy = 388;
         roundRect(PX + 24, cy, PW - 48, 84, 12, C_CARD2);
         std::string a1, a2; int done = 0, total = 1;
-        if (T.type == TK_LESSON) { a1 = tr(S_LESSONS); done = lessonsDone(); total = NLESSONS; }
+        if (T.rush) { a1 = trf(S_SCORE, std::to_string(T.score)); a2 = trf(S_BEST, std::to_string(std::max(rushBest, T.score))); done = T.score; total = std::max(10, T.score); }
+        else if (T.type == TK_LESSON) { a1 = tr(S_LESSONS); done = lessonsDone(); total = NLESSONS; }
         else if (T.daily) { a1 = tr(S_DAILY); done = std::min(curStreak(), 7); total = 7; }
         else { int lo = kindStart[T.kind], hi = kindStart[T.kind + 1]; a1 = tr(S_PK0 + T.kind); done = solvedCount(lo, hi); total = hi - lo; }
-        a2 = T.daily && T.type == TK_PUZZLE ? trf(S_STREAK, std::to_string(curStreak())) : trf(S_PROGRESS, std::to_string(done) + "/" + std::to_string(total));
+        if (!T.rush) a2 = T.daily && T.type == TK_PUZZLE ? trf(S_STREAK, std::to_string(curStreak())) : trf(S_PROGRESS, std::to_string(done) + "/" + std::to_string(total));
         drawText(fSml, a1, PX + 44, cy + 14, C_TEXT, 0, 240);
         drawText(fSml, a2, PX + PW - 44, cy + 14, C_AMBER, 2, 220);
         drawProgress(PX + 44, cy + 52, PW - 88, done, total);
     }
-    drawButton(btnRect[B_HINT], tr(S_HINT), I_BULB, (T.solved || T.oppAt) ? 2 : 0);
-    drawButton(btnRect[B_UNDO], tr(S_SOLUTION), I_GRID, (T.solved || T.oppAt) ? 2 : 0, fTiny);
-    drawButton(btnRect[B_NEW], tr(S_NEXT), I_PLAY, T.solved ? 1 : 0, fTiny);
+    bool off = T.solved || T.oppAt || T.rush;
+    drawButton(btnRect[B_HINT], tr(S_HINT), I_BULB, off ? 2 : 0);
+    drawButton(btnRect[B_UNDO], tr(S_SOLUTION), I_GRID, off ? 2 : 0, fTiny);
+    drawButton(btnRect[B_NEW], tr(S_NEXT), I_PLAY, (T.solved && !T.rush) || T.over ? 1 : 0, fTiny);
     drawButton(btnRect[B_MENU], tr(S_BACK), I_BACK, 0, fTiny);
     drawText(fTiny, std::string("Y ") + tr(S_HINT) + "   X " + tr(S_SOLUTION) + "   - " + tr(S_NEXT) + "   ZL " + tr(S_BACK), PX + PW / 2, 678, C_DIM, 1, PW - 40);
     drawConfetti();
@@ -1775,13 +2217,15 @@ static void drawPuzzle() {
 static void learnOpen(int i) {
     if (i == 0) startPuzzle(dailyIndex(), SCR_LEARN, true);
     else if (i == 1) { screen = SCR_PLIST; }
-    else screen = SCR_LLIST;
+    else if (i == 2) screen = SCR_LLIST;
+    else startRush();
 }
 
 static bool learnTap(int x, int y) {
     if (screen == SCR_LEARN) {
         if (hit(homeTabRect(0), x, y)) { screen = SCR_MENU; return true; }
-        for (int i = 0; i < 3; i++) if (hit(learnCard(i), x, y)) { if (learnSel == i) learnOpen(i); else learnSel = i; return true; }
+        if (hit(homeTabRect(2), x, y)) { screen = SCR_PROFILE; return true; }
+        for (int i = 0; i < 4; i++) if (hit(learnCard(i), x, y)) { if (learnSel == i) learnOpen(i); else learnSel = i; return true; }
         return true;
     }
     if (screen == SCR_PLIST) {
@@ -1803,9 +2247,10 @@ static void learnAct(int a) {
     if (screen == SCR_LEARN) {
         switch (a) {
         case A_UP: learnSel = std::max(0, learnSel - 1); break;
-        case A_DOWN: learnSel = std::min(2, learnSel + 1); break;
+        case A_DOWN: learnSel = std::min(3, learnSel + 1); break;
         case A_A: learnOpen(learnSel); break;
-        case A_B: case A_L: case A_R: screen = SCR_MENU; break;
+        case A_B: case A_L: screen = SCR_MENU; break;
+        case A_R: screen = SCR_PROFILE; break;
         }
     } else if (screen == SCR_PLIST) {
         int n = kindStart[plistKind + 1] - kindStart[plistKind];
@@ -1833,6 +2278,44 @@ static void learnAct(int a) {
 
 // ------------------------------------------------------------------ home screen (board left, menu right)
 
+static void drawProfile() {
+    drawPanelFrame();
+    drawHomeTabs(2);
+    // level card
+    roundRect(PX + 24, 134, PW - 48, 96, 14, C_CARD2);
+    drawFace(PX + 24 + 52, 134 + 48, 34, C_GREEN, 5);
+    int lv = levelOf(xp);
+    drawText(fBig, trf(S_LEVEL, std::to_string(lv)), PX + 24 + 104, 134 + 12, C_TEXT, 0, 230);
+    drawText(fSml, trf(S_XPF, std::to_string(xp)), PX + PW - 24 - 20, 134 + 18, C_AMBER, 2, 150);
+    drawProgress(PX + 24 + 104, 134 + 66, PW - 48 - 104 - 20, (int)(levelFrac(xp) * 1000), 1000);
+    // stats
+    const int sv[4] = {stPlayed, stWon, stLost, stDrawn};
+    const int sl[4] = {S_PLAYED, S_WON, S_LOST, S_DRAWN};
+    for (int i = 0; i < 4; i++) {
+        SDL_Rect r = {PX + 24 + i * 124, 242, 116, 66};
+        roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 12, C_CARD2);
+        drawText(fMid, std::to_string(sv[i]), r.x + r.w / 2, r.y + 8, i == 1 ? C_GREEN : i == 2 ? C_RED : C_TEXT, 1, r.w - 10);
+        drawText(fTiny, tr(sl[i]), r.x + r.w / 2, r.y + 42, C_DIM, 1, r.w - 10);
+    }
+    int got = 0; for (int i = 0; i < NACH; i++) got += (achMask >> i) & 1;
+    drawText(fSml, tr(S_ACHS), PX + 28, 322, C_DIM, 0, 300);
+    drawText(fTiny, std::to_string(got) + "/" + std::to_string(NACH), PX + PW - 28, 326, C_AMBER, 2);
+    for (int i = 0; i < NACH; i++) {
+        SDL_Rect r = {PX + 24 + (i % 2) * 248, 350 + (i / 2) * 58, 240, 52};
+        bool on = (achMask >> i) & 1;
+        roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 10, C_CARD2);
+        fillCircle(r.x + 28.f, r.y + 26.f, 17, on ? C_AMBER : Col{70, 67, 63, 255});
+        if (on) drawStar(r.x + 28.f, r.y + 27.f, 11, {40, 38, 36, 255});
+        else { roundRect(r.x + 21.f, r.y + 25.f, 14, 11, 3, {120, 117, 112, 255}); ringCircle(r.x + 28.f, r.y + 24.f, 5, 2.5f, {120, 117, 112, 255}); }
+        std::string raw = tr(S_A0 + i), ti = raw, de;
+        size_t bar = raw.find('|');
+        if (bar != std::string::npos) { ti = raw.substr(0, bar); de = raw.substr(bar + 1); }
+        drawText(fSml, ti, r.x + 56, r.y + 4, on ? C_TEXT : C_DIM, 0, r.w - 64);
+        drawText(fTiny, de, r.x + 56, r.y + 29, C_DIM, 0, r.w - 64);
+    }
+    drawText(fTiny, std::string("L/R   B ") + tr(S_BACK) + "   ZR " + tr(S_BOARDSTYLE), PX + PW / 2, 678, C_DIM, 1, PW - 40);
+}
+
 static void drawMenu() {
     drawPanelFrame();
     drawHomeTabs(0);
@@ -1851,9 +2334,11 @@ static void drawMenu() {
     drawButton(btnRect[M_WHITE], tr(S_WHITE), I_WHITE, G.humanWhite ? 3 : 0);
     drawButton(btnRect[M_BLACK], tr(S_BLACK), I_BLACK, G.humanWhite ? 0 : 3);
     drawButton(btnRect[M_TWO], tr(S_TWO), I_TWO, 0);
-    drawButton(btnRect[M_SETTINGS], tr(S_SETTINGS), I_GEAR, 0);
+    drawButton(btnRect[M_CLOCK], clockIdx == 0 ? std::string(tr(S_NOCLOCK)) : trf(S_MINF, std::to_string(CLOCK_MS[clockIdx] / 60000)), I_CLOCK, clockIdx ? 3 : 0, fTiny);
+    drawButton(btnRect[M_SETTINGS], "", I_GEAR, 0);
+    { float pu = 0.5f + 0.5f * sinf(SDL_GetTicks() / 400.0f); SDL_Rect pr = btnRect[M_PLAY]; roundRect(pr.x - 4.f, pr.y - 4.f, pr.w + 8.f, pr.h + 8.f, 14, C_GREEN, (int)(25 + 45 * pu)); }
     drawButton(btnRect[M_PLAY], tr(S_PLAY), I_PLAY, 1, fMid);
-    std::string tip = std::string("A ") + tr(S_PLAY) + "   X " + tr(S_SIDE) + "   - " + tr(S_TWO) + "   Y " + tr(S_SETTINGS) + "   + " + tr(S_QUIT);
+    std::string tip = std::string("A ") + tr(S_PLAY) + "   X " + tr(S_SIDE) + "   - " + tr(S_TWO) + "   Y " + tr(S_SETTINGS) + "   ZL " + tr(S_NOCLOCK) + "   + " + tr(S_QUIT);
     drawText(fTiny, tip, PX + PW / 2, 678, C_DIM, 1, PW - 40);
 }
 
@@ -1863,13 +2348,26 @@ static void drawSettings() {
     drawPanelFrame();
     drawText(fSml, tr(S_SETTINGS), PX + 28, 96, C_DIM, 0, PW - 56);
     const Theme& cur_t = THEMES[themeIdx];
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         SDL_Rect r = tabRect(i);
         bool on = (setFocus == i);
         roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 10, on ? cur_t.accent : C_CARD2);
-        drawText(fSml, tr(i == 0 ? S_BOARDSTYLE : S_LANGUAGE), r.x + r.w / 2, r.y + (r.h - textH(fSml)) / 2, on ? Col{255, 255, 255, 255} : C_DIM, 1, r.w - 20);
+        drawText(fSml, tr(i == 0 ? S_BOARDSTYLE : i == 1 ? S_LANGUAGE : S_OPTIONS), r.x + r.w / 2, r.y + (r.h - textH(fSml)) / 2, on ? Col{255, 255, 255, 255} : C_DIM, 1, r.w - 20);
     }
-    if (setFocus == 0) {
+    if (setFocus == 2) {
+        for (int i = 0; i < 2; i++) {
+            SDL_Rect r = optRect(i);
+            bool on = i == 0 ? soundOn : coachOn, sel = (i == optSel);
+            if (sel) roundRect(r.x - 3.f, r.y - 3.f, r.w + 6.f, r.h + 6.f, 15, cur_t.accent);
+            roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 12, sel ? Col{62, 59, 55, 255} : C_CARD2);
+            drawText(fMid, tr(i == 0 ? S_SOUND : S_COACHFB), r.x + 20, r.y + (r.h - textH(fMid)) / 2, C_TEXT, 0, r.w - 190);
+            // toggle switch
+            float tx = r.x + r.w - 150.f, ty = r.y + r.h / 2.f - 16;
+            roundRect(tx, ty, 62, 32, 16, on ? C_GREEN : Col{86, 83, 79, 255});
+            fillCircle(on ? tx + 46 : tx + 16, ty + 16, 12, {255, 255, 255, 255});
+            drawText(fSml, tr(on ? S_ON : S_OFF), r.x + r.w - 20, r.y + (r.h - textH(fSml)) / 2, on ? C_GREEN : C_DIM, 2, 72);
+        }
+    } else if (setFocus == 0) {
         for (int i = 0; i < NTHEMES; i++) {
             SDL_Rect r = themeRect(i);
             bool sel = (i == themeIdx);
@@ -1911,13 +2409,13 @@ static void drawHome() {
     case SCR_MENU: drawMenu(); break;
     case SCR_SETTINGS: drawSettings(); break;
     case SCR_LEARN: drawLearn(); break;
+    case SCR_PROFILE: drawProfile(); break;
     case SCR_PLIST: drawPlist(); break;
     default: drawLlist(); break;
     }
 }
 
-static void render() {
-    gradRect(0, 0, W, H, {56, 53, 49, 255}, {32, 30, 28, 255});
+static void renderScene() {
     if (screen == SCR_PUZZLE) { drawBoard(); drawPuzzle(); if (promoOpen) drawPromoDialog(); return; }
     if (screen != SCR_GAME) { drawHome(); return; }
     drawEvalBar();
@@ -1926,6 +2424,15 @@ static void render() {
     drawPanel();
     if (G.result != 0) drawGameOver();
     if (promoOpen) drawPromoDialog();
+}
+
+static void render() {
+    gradRect(0, 0, W, H, {56, 53, 49, 255}, {32, 30, 28, 255});
+    drawBackground();
+    renderScene();
+    if (fxOn) updateParticles();
+    drawParticles();
+    drawToast();
 }
 
 // ------------------------------------------------------------------ main
@@ -1945,6 +2452,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> playList, forceList, selectList;
     int shotBot = -1, shotTheme = -1, shotLang = -1, shotOrient = -1;
     int shotPuzzle = -1, shotLesson = -1; bool shotVerify = false, shotLearn = false, shotPlist = false, shotLlist = false, shotDaily = false, shotSolve = false, shotWrong = false;
+    bool shotTimeout = false, shotQTest = false, shotFx = false, shotProfile = false, shotRush = false, shotOptTab = false; int shotClock = -1;
     bool shotLangTab = false, shotBlack = false, shotMenu = false, shotSettings = false, shotTwo = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--shot") && i + 1 < argc) shotPath = argv[++i];
@@ -1961,6 +2469,13 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--two")) shotTwo = true;
         else if (!strcmp(argv[i], "--langtab")) shotLangTab = true;
         else if (!strcmp(argv[i], "--verify")) shotVerify = true;
+        else if (!strcmp(argv[i], "--fx")) shotFx = true;
+        else if (!strcmp(argv[i], "--qtest")) shotQTest = true;
+        else if (!strcmp(argv[i], "--timeout")) shotTimeout = true;
+        else if (!strcmp(argv[i], "--clock") && i + 1 < argc) shotClock = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--profile")) shotProfile = true;
+        else if (!strcmp(argv[i], "--rush")) shotRush = true;
+        else if (!strcmp(argv[i], "--optionstab")) shotOptTab = true;
         else if (!strcmp(argv[i], "--learn")) shotLearn = true;
         else if (!strcmp(argv[i], "--plist")) shotPlist = true;
         else if (!strcmp(argv[i], "--llist")) shotLlist = true;
@@ -1971,8 +2486,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--lesson") && i + 1 < argc) shotLesson = atoi(argv[++i]);
     }
     (void)shotPath; (void)playList; (void)forceList; (void)selectList; (void)shotBot; (void)shotTheme; (void)shotLang;
-    (void)shotOrient; (void)shotLangTab; (void)shotPuzzle; (void)shotLesson; (void)shotLearn; (void)shotVerify; (void)shotPlist; (void)shotLlist; (void)shotDaily; (void)shotSolve; (void)shotWrong; (void)shotBlack; (void)shotMenu; (void)shotSettings; (void)shotTwo;
+    (void)shotOrient; (void)shotLangTab; (void)shotPuzzle; (void)shotLesson; (void)shotLearn; (void)shotVerify; (void)shotFx; (void)shotQTest; (void)shotTimeout; (void)shotProfile; (void)shotRush; (void)shotOptTab; (void)shotClock; (void)shotPlist; (void)shotLlist; (void)shotDaily; (void)shotSolve; (void)shotWrong; (void)shotBlack; (void)shotMenu; (void)shotSettings; (void)shotTwo;
     noSave = (shotPath != nullptr);
+    fxOn = (shotPath == nullptr) || shotFx;
 
     rngSeed((uint32_t)time(nullptr));
 #ifdef __SWITCH__
@@ -1994,6 +2510,7 @@ int main(int argc, char** argv) {
     SDL_RenderSetLogicalSize(R, W, H);
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
     TTF_Init();
+    if (fxOn) initAudio();
     pzSolved.assign(NPUZZLES, 0);
     lsSolved.assign(NLESSONS, 0);
     for (int k = 0; k < 4; k++) kindStart[k] = NPUZZLES;
@@ -2016,8 +2533,31 @@ int main(int argc, char** argv) {
         if (shotLang >= 0) applyLanguage(shotLang);
         if (shotOrient >= 0) orient = shotOrient;
         if (shotBot >= 0) { botIdx = shotBot; menuSel = shotBot; }
+        if (shotQTest) {
+            struct QT { const char* fen; const char* mv; int expectLo, expectHi; };
+            const QT tests[] = {
+                {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -", "e2e4", 0, 2},
+                {"r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq -", "g8f6", 4, 5},
+                {"r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq -", "g7g6", 0, 3},
+                {"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -", "d1h5", 0, 3},
+                {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -", "f2f3", 1, 4},
+                {"4k3/8/8/8/8/8/4q3/R3K3 w - -", "a1a8", 3, 5},
+            };
+            int bad = 0;
+            for (auto& t : tests) {
+                Pos p; fenToPos(t.fen, p);
+                Move m = parseUci(p, t.mv); int q, loss;
+                analyzeMove(p, m, q, loss);
+                bool ok = q >= t.expectLo && q <= t.expectHi;
+                printf("%-8s q=%d loss=%d %s\n", t.mv, q, loss, ok ? "ok" : "UNEXPECTED"); if (!ok) bad++;
+            }
+            return bad ? 1 : 0;
+        }
+        if (shotClock >= 0) { clockIdx = shotClock; newGame(); }
+        if (shotProfile) { xp = 235; stPlayed = 14; stWon = 9; stLost = 3; stDrawn = 2; achMask = 0b1000100111; screen = SCR_PROFILE; render(); saveShot(shotPath); printf("saved profile\n"); return 0; }
+        if (shotRush) { startRush(); rushBest = 12; T.score = 4; T.lives = 2; render(); saveShot(shotPath); printf("saved rush\n"); return 0; }
         if (shotMenu) { render(); saveShot(shotPath); printf("saved menu %s\n", shotPath); return 0; }
-        if (shotSettings) { screen = SCR_SETTINGS; if (shotLangTab) setFocus = 1; render(); saveShot(shotPath); printf("saved settings %s\n", shotPath); return 0; }
+        if (shotSettings) { screen = SCR_SETTINGS; if (shotLangTab) setFocus = 1; if (shotOptTab) setFocus = 2; render(); saveShot(shotPath); printf("saved settings %s\n", shotPath); return 0; }
         if (shotVerify) { // drive every puzzle and lesson through the real input path (select piece, select square)
             int bad = 0;
             auto drive = [&](const char* what, int id) {
@@ -2070,6 +2610,7 @@ int main(int argc, char** argv) {
             for (auto& m : all) if (m.from == f && m.to == t && (!pr || m.promo == pr)) { playMove(m); break; }
         }
         anim.on = false;
+        if (shotTimeout) { G.ms[cur().wtm ? 0 : 1] = 40; SDL_Delay(120); updateClock(); updateClock(); updateGameEnd(); }
         if (shotBlack && forceList.empty()) { while (G.san.empty()) { updateJobs(); SDL_Delay(5); } }
         for (auto& u : playList) {
             boardSelect(uciSq(u, 0));
@@ -2143,6 +2684,8 @@ int main(int argc, char** argv) {
 #endif
         updateJobs();
         updateTask();
+        updateClock();
+        updateGameEnd();
         render();
         SDL_RenderPresent(R);
 #ifndef __SWITCH__
