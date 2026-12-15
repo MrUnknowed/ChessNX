@@ -74,11 +74,15 @@ static bool noSave = false;
 // learn-tab progress (saved with the settings)
 static int streak = 0, lastDay = -1;
 static std::vector<char> pzSolved, lsSolved;   // sized in main()
-static const int NLESSONS = 8;
+#include "lessons2.h"
+static const int NLEG = 8, NLESSONS = NLEG + NLESSON2;
 // V5 meta: XP, stats, achievements, options
 static const int NACH = 10, NCLOCK = 5;
 static const int CLOCK_MS[NCLOCK] = {0, 60000, 180000, 300000, 600000};
 static int xp = 0, stPlayed = 0, stWon = 0, stLost = 0, stDrawn = 0, rushBest = 0, achMask = 0, clockIdx = 0;
+static const int NPT = 7, NCOACH = 7;
+static int pieceTheme = 0;
+static int coachIdx = 0, coachElo = 3;
 static bool soundOn = true, coachOn = true;
 static int todayDay() { return (int)(time(nullptr) / 86400); }
 static int curStreak() { return (lastDay >= todayDay() - 1) ? streak : 0; }
@@ -120,6 +124,7 @@ static void saveSettings() {
     for (char c : lsSolved) b += c ? '1' : '0';
     fprintf(f, "%s\n%s\n", a.empty() ? "-" : a.c_str(), b.empty() ? "-" : b.c_str());
     fprintf(f, "%d %d %d %d %d %d %d %d %d %d\n", xp, stPlayed, stWon, stLost, stDrawn, rushBest, achMask, clockIdx, soundOn ? 1 : 0, coachOn ? 1 : 0);
+    fprintf(f, "%d %d %d\n", pieceTheme, coachIdx, coachElo);
     fclose(f);
 }
 
@@ -141,6 +146,12 @@ static void loadSettings(int& t, int& l, int& o) {
             if (fscanf(f, "%d %d %d %d %d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9]) == 10) {
                 xp = v[0]; stPlayed = v[1]; stWon = v[2]; stLost = v[3]; stDrawn = v[4]; rushBest = v[5]; achMask = v[6];
                 clockIdx = (v[7] >= 0 && v[7] < NCLOCK) ? v[7] : 0; soundOn = v[8] != 0; coachOn = v[9] != 0;
+                int w[3];
+                if (fscanf(f, "%d %d %d", &w[0], &w[1], &w[2]) == 3) {
+                    if (w[0] >= 0 && w[0] < NPT) pieceTheme = w[0];
+                    if (w[1] >= 0 && w[1] < NCOACH) coachIdx = w[1];
+                    if (w[2] >= 0 && w[2] < 7) coachElo = w[2];
+                }
             }
         }
     }
@@ -284,7 +295,7 @@ static PlFontData sharedFont[4];
 static bool sharedGot[4];
 #endif
 
-static TTF_Font* openFontSrc(int src, int pt) {
+static TTF_Font* openFontSrc(int src, int pt, bool bold = false) {
 #ifdef __SWITCH__
     if (src > 0) {
         static const PlSharedFontType types[4] = {PlSharedFontType_Standard, PlSharedFontType_Standard,
@@ -302,11 +313,12 @@ static TTF_Font* openFontSrc(int src, int pt) {
         if (f) return f;
     }
 #endif
-    return TTF_OpenFontRW(SDL_RWFromConstMem(FONT_DEJAVU, (int)FONT_DEJAVU_LEN), 0, pt);
+    if (bold) return TTF_OpenFontRW(SDL_RWFromConstMem(FONT_INTER_B, (int)FONT_INTER_B_LEN), 0, pt);
+    return TTF_OpenFontRW(SDL_RWFromConstMem(FONT_INTER, (int)FONT_INTER_LEN), 0, pt);
 }
 
 static TTF_Font* getFont(int src, int idx) {
-    if (!fontCache[src][idx]) fontCache[src][idx] = openFontSrc(src, FONT_PT[idx]);
+    if (!fontCache[src][idx]) fontCache[src][idx] = openFontSrc(src, FONT_PT[idx], idx == 0 || idx == 1 || idx == 2 || idx == 5);
     return fontCache[src][idx];
 }
 
@@ -359,7 +371,18 @@ static int textW(TTF_Font* f, const std::string& s) {
 
 // ------------------------------------------------------------------ pieces (Lichess cburnett art, embedded PNGs)
 
-static SDL_Texture* pieceTex[2][7]; // [0]=white [1]=black, index 1..6 = P N B R Q K
+static const char* PT_NAMES[NPT] = {"Classic", "Neon", "Gold", "Ice & Fire", "Wood", "Candy", "Glass"};
+struct PTDef { Col wl, wh, bl, bh; float walpha; };
+static const PTDef PTDEFS[NPT] = {
+    {{0, 0, 0, 255}, {255, 255, 255, 255}, {0, 0, 0, 255}, {255, 255, 255, 255}, 1.0f},
+    {{6, 36, 70, 255}, {110, 242, 255, 255}, {44, 4, 52, 255}, {255, 80, 224, 255}, 1.0f},
+    {{74, 50, 8, 255}, {255, 226, 120, 255}, {10, 10, 14, 255}, {200, 200, 218, 255}, 1.0f},
+    {{16, 44, 92, 255}, {206, 238, 255, 255}, {74, 8, 0, 255}, {255, 140, 50, 255}, 1.0f},
+    {{74, 42, 16, 255}, {246, 216, 164, 255}, {32, 14, 6, 255}, {160, 98, 54, 255}, 1.0f},
+    {{150, 44, 98, 255}, {255, 218, 238, 255}, {18, 62, 112, 255}, {120, 218, 255, 255}, 1.0f},
+    {{34, 58, 84, 255}, {238, 247, 255, 255}, {8, 14, 24, 255}, {120, 150, 180, 255}, 0.82f},
+};
+static SDL_Texture* pieceTex[NPT][2][7]; // [theme][0=white 1=black][1..6 = P N B R Q K]
 
 static void buildPieces() {
     for (int c = 0; c < 2; c++)
@@ -367,17 +390,35 @@ static void buildPieces() {
             const PieceBlob& pb = PIECE_BLOBS[c * 6 + (t - 1)];
             int w = 0, h = 0, n = 0;
             unsigned char* px = stbi_load_from_memory(pb.d, (int)pb.n, &w, &h, &n, 4);
-            if (!px) { pieceTex[c][t] = nullptr; continue; }
-            SDL_Texture* tex = SDL_CreateTexture(R, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
-            SDL_UpdateTexture(tex, nullptr, px, w * 4);
-            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-            stbi_image_free(px);
-            pieceTex[c][t] = tex;
+            for (int th = 0; th < NPT; th++) {
+                pieceTex[th][c][t] = nullptr;
+                if (!px) continue;
+                std::vector<unsigned char> q(px, px + (size_t)w * h * 4);
+                if (th > 0) {
+                    const PTDef& d = PTDEFS[th];
+                    Col lo = c ? d.bl : d.wl, hi = c ? d.bh : d.wh;
+                    for (int i = 0; i < w * h; i++) {
+                        unsigned char* p = &q[i * 4];
+                        float lum = (0.30f * p[0] + 0.59f * p[1] + 0.11f * p[2]) / 255.f;
+                        if (c) lum = powf(lum, 0.85f);
+                        p[0] = (unsigned char)(lo.r + (hi.r - lo.r) * lum);
+                        p[1] = (unsigned char)(lo.g + (hi.g - lo.g) * lum);
+                        p[2] = (unsigned char)(lo.b + (hi.b - lo.b) * lum);
+                        if (!c) p[3] = (unsigned char)(p[3] * d.walpha);
+                    }
+                }
+                SDL_Texture* tex = SDL_CreateTexture(R, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+                SDL_UpdateTexture(tex, nullptr, q.data(), w * 4);
+                SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+                SDL_SetTextureScaleMode(tex, SDL_ScaleModeBest);
+                pieceTex[th][c][t] = tex;
+            }
+            if (px) stbi_image_free(px);
         }
 }
 
-static void drawPiece(int color, int type, float x, float y, float size, int alpha = 255, bool shadow = true, double angle = 0) {
-    SDL_Texture* t = pieceTex[color][type];
+static void drawPieceT(int theme, int color, int type, float x, float y, float size, int alpha = 255, bool shadow = true, double angle = 0) {
+    SDL_Texture* t = pieceTex[theme][color][type];
     if (!t) return;
     SDL_FRect d = {x, y, size, size};
     if (shadow) {
@@ -390,6 +431,10 @@ static void drawPiece(int color, int type, float x, float y, float size, int alp
     SDL_SetTextureAlphaMod(t, (Uint8)alpha);
     SDL_RenderCopyExF(R, t, nullptr, &d, angle, nullptr, SDL_FLIP_NONE);
     SDL_SetTextureAlphaMod(t, 255);
+}
+
+static void drawPiece(int color, int type, float x, float y, float size, int alpha = 255, bool shadow = true, double angle = 0) {
+    drawPieceT(pieceTheme, color, type, x, y, size, alpha, shadow, angle);
 }
 
 // ------------------------------------------------------------------ off-screen surfaces (for the 180-degree tabletop view)
@@ -417,12 +462,14 @@ static void endRT(SDL_Texture* t, float x, float y, int w, int h, double angle) 
     SDL_RenderCopyExF(R, t, nullptr, &d, angle, nullptr, SDL_FLIP_NONE);
 }
 
+#include "people.h"
+
 // ------------------------------------------------------------------ bots
 
 struct Bot { const char* name; int elo; int depth, noise, rnd; Col col; };
 static const Bot BOTS[] = {
-    {"Bubbles",  100, 1, 900, 100, {255, 143, 171, 255}},
-    {"Pip",      200, 1, 800, 75,  {255, 183, 94, 255}},
+    {"Milo",  100, 1, 900, 100, {255, 143, 171, 255}},
+    {"Zoe",      200, 1, 800, 75,  {255, 183, 94, 255}},
     {"Toby",     300, 1, 600, 50,  {246, 222, 96, 255}},
     {"Nelson",   400, 1, 450, 30,  {170, 217, 112, 255}},
     {"Lily",     500, 1, 320, 15,  {104, 214, 170, 255}},
@@ -436,42 +483,10 @@ static const Bot BOTS[] = {
 };
 static const int NBOTS = 12;
 
-static void drawFace(float cx, float cy, float r, Col skin, int lvl) {
-    Col dark = {40, 38, 36, 255}, white = {255, 255, 255, 255};
-    fillCircle(cx, cy + r * 0.06f, r + 1.5f, {0, 0, 0, 255}, 70);
-    fillCircle(cx, cy, r, skin);
-    fillCircle(cx - r * 0.22f, cy - r * 0.34f, r * 0.58f, {255, 255, 255, 255}, 30);
-    float ex = r * 0.34f, ey = -r * 0.12f, er = r * 0.21f;
-    fillCircle(cx - ex, cy + ey, er, white);
-    fillCircle(cx + ex, cy + ey, er, white);
-    float lookL = 0, lookR = 0;
-    if (lvl < 3) { lookL = -er * 0.5f; lookR = er * 0.5f; }       // derpy eyes
-    else if (lvl < 6) { lookL = lookR = er * 0.3f; }
-    fillCircle(cx - ex + lookL, cy + ey, er * 0.52f, dark);
-    fillCircle(cx + ex + lookR, cy + ey, er * 0.52f, dark);
-    if (lvl >= 7) { // determined brows
-        float by = cy + ey - er * 1.5f;
-        std::vector<SDL_Vertex> v;
-        float s = (lvl >= 10) ? 0.4f : 0.2f;
-        addTri(v, {cx - ex - er * 1.1f, by - er * s}, {cx - ex + er * 1.1f, by + er * s * 0.2f}, {cx - ex - er * 1.1f, by + er * 0.35f}, dark);
-        addTri(v, {cx - ex + er * 1.1f, by + er * s * 0.2f}, {cx - ex + er * 1.1f, by + er * 0.5f}, {cx - ex - er * 1.1f, by + er * 0.35f}, dark);
-        addTri(v, {cx + ex + er * 1.1f, by - er * s}, {cx + ex - er * 1.1f, by + er * s * 0.2f}, {cx + ex + er * 1.1f, by + er * 0.35f}, dark);
-        addTri(v, {cx + ex - er * 1.1f, by + er * s * 0.2f}, {cx + ex - er * 1.1f, by + er * 0.5f}, {cx + ex + er * 1.1f, by + er * 0.35f}, dark);
-        flushTris(v);
-    }
-    float my = cy + r * 0.30f;
-    if (lvl <= 1) { fillCircle(cx, my + r * 0.08f, r * 0.17f, dark); fillCircle(cx, my + r * 0.12f, r * 0.10f, {232, 90, 100, 255}); }
-    else if (lvl <= 5) arcStroke(cx, my - r * 0.12f, r * 0.34f, 0.2f * 3.14159f, 0.8f * 3.14159f, r * 0.10f, dark);
-    else if (lvl <= 8) arcStroke(cx, my - r * 0.02f, r * 0.26f, 0.22f * 3.14159f, 0.7f * 3.14159f, r * 0.09f, dark);
-    else fillRect(cx - r * 0.2f, my + r * 0.02f, r * 0.4f, r * 0.09f, dark);
-    if (lvl >= 10) { // glasses
-        ringCircle(cx - ex, cy + ey, er * 1.55f, 2.2f, dark);
-        ringCircle(cx + ex, cy + ey, er * 1.55f, 2.2f, dark);
-        fillRect(cx - ex + er * 1.5f, cy + ey - 1.2f, 2 * ex - er * 3.0f, 2.4f, dark);
-    }
-}
-
-static void drawAvatar(float cx, float cy, float r, int bi) { drawFace(cx, cy, r, BOTS[bi].col, bi); }
+static const int COACH_BOT[7] = {0, 2, 4, 6, 8, 10, 11};
+static void drawAvatar(float cx, float cy, float r, int bi) { drawPortrait(cx, cy, r, bi, 0); }
+static bool dragOn = false, dragMoved = false, dragWasSel = false, skipAnimOnce = false;
+static int dragSq = -1, dragX = 0, dragY = 0, dragSX = 0, dragSY = 0;
 
 // ------------------------------------------------------------------ game state
 
@@ -526,7 +541,7 @@ static void playSfx(int id) {
 }
 
 // ------------------------------------------------------------------ particles, toasts, animated background, XP
-struct Part { float x, y, vx, vy, life, max, size; Col c; bool rect; };
+struct Part { float x, y, vx, vy, life, max, size; Col c; bool rect; bool glow = false; };
 static std::vector<Part> parts;
 static void spawnBurst(float x, float y, int n, Col c, float speed = 260) {
     for (int i = 0; i < n; i++) {
@@ -544,13 +559,15 @@ static void updateParticles() {
     Uint32 now = SDL_GetTicks();
     float dt = lastFrameT ? std::min(0.05f, (now - lastFrameT) / 1000.0f) : 0.016f;
     lastFrameT = now;
-    for (auto& p : parts) { p.life += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += (p.rect ? 90.0f : 420.0f) * dt; }
+    for (auto& p : parts) { p.life += dt; if (p.life < 0) continue; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += (p.rect ? 90.0f : 420.0f) * dt; }
     parts.erase(std::remove_if(parts.begin(), parts.end(), [](const Part& p) { return p.life >= p.max; }), parts.end());
 }
 static void drawParticles() {
     for (auto& p : parts) {
         float k = 1.0f - p.life / p.max;
         int a = (int)(255 * std::min(1.0f, k * 2.0f));
+        if (p.life < 0) continue;
+        if (p.glow) { SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_ADD); fillCircle(p.x, p.y, p.size * (0.5f + k) * 1.6f, p.c, a / 3); fillCircle(p.x, p.y, p.size * (0.3f + k * 0.5f), {255, 255, 255, 255}, a); SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND); continue; }
         if (p.rect) fillRect(p.x, p.y, p.size, p.size * 1.5f, p.c, a);
         else fillCircle(p.x, p.y, p.size * (0.4f + k * 0.6f), p.c, a);
     }
@@ -608,20 +625,7 @@ static void addXP(int n) {
     checkAch();
 }
 
-static void drawBackground() {
-    float t = SDL_GetTicks() / 1000.0f;
-    Col ac = C_GREEN;
-    fillCircle(180 + 90 * sinf(t * 0.13f), 150 + 60 * cosf(t * 0.11f), 330, ac, 30);
-    fillCircle(1120 + 80 * cosf(t * 0.09f), 600 + 50 * sinf(t * 0.14f), 300, ac, 26);
-    for (int i = 0; i < 9; i++) {
-        float sp = 14.0f + (i * 7) % 11, size = 70.0f + (i * 37) % 60;
-        float y = (float)H + 90 - fmodf(t * sp + i * 131.0f, (float)H + 180.0f);
-        float x = 40.0f + (i * 149) % (W - 80) + 22.0f * sinf(t * 0.4f + i);
-        drawPiece(i & 1, 1 + (i * 5) % 6, x, y, size, 30, false, 14.0 * sin(t * 0.3 + i));
-    }
-}
-
-enum Screen { SCR_MENU, SCR_GAME, SCR_SETTINGS, SCR_LEARN, SCR_PLIST, SCR_LLIST, SCR_PUZZLE, SCR_PROFILE };
+enum Screen { SCR_MENU, SCR_GAME, SCR_SETTINGS, SCR_LEARN, SCR_PLIST, SCR_LLIST, SCR_PUZZLE, SCR_PROFILE, SCR_COACHES };
 static Screen screen = SCR_MENU;
 static int menuSel = 6;
 static int botIdx = 6;
@@ -640,11 +644,113 @@ struct Game {
     int ms0 = 0;
     bool rewarded = false;  // XP / stats already granted for this game
     int fbQ = -1, fbPly = -1, fbLoss = 0; // coach review of the human's last analysed move
+    bool coachGame = false;                // opponent is the chosen coach persona
+    std::string cmsg, csub;                // coach speech + reason shown in the panel card
+    int cmQ = -1, cmWho = 0, cmMood = 0;   // quality (-1 none, -2 game over), who spoke (0 you, 1 coach), portrait mood
 };
 static Game G;
 static bool fxOn = true;                       // sounds + particles (off in screenshot mode)
 static bool pendOn = false; static Pos pendPos; static Move pendMove = {0, 0, 0}; static int pendPly = 0;
 static SDL_Rect sqRect(int sq);
+
+// ------------------------------------------------------------------ V7 effects: rings, sparks, shake, flash, combo, splash
+struct Ring { float x, y, delay, life, max, r1; Col c; float th; };
+static std::vector<Ring> rings;
+static void spawnRing(float x, float y, float r1, Col c, float delay = 0, float max = 0.55f, float th = 5) { if (fxOn) rings.push_back({x, y, delay, 0, max, r1, c, th}); }
+static void spawnSparks(float x, float y, int n, Col c, float delay = 0) {
+    if (!fxOn) return;
+    for (int i = 0; i < n; i++) {
+        float a = (float)(rngNext() % 6283) / 1000.0f, sp = 120.0f + rngNext() % 340;
+        Part p = {x, y, cosf(a) * sp, sinf(a) * sp - 40, -delay, 0.5f + (rngNext() % 60) / 100.0f, 3.0f + (rngNext() % 3), c, false}; p.glow = true;
+        parts.push_back(p);
+    }
+}
+static Uint32 shakeT0 = 0; static float shakeAmp = 0;
+static Uint32 flashT0 = 0; static Col flashC = {255, 255, 255, 255}; static int flashMax = 0; static float flashLen = 0.4f;
+static void fxShake(float a) { if (fxOn) { shakeT0 = SDL_GetTicks(); shakeAmp = a; } }
+static void fxFlash(Col c, int a, float len = 0.4f) { if (fxOn) { flashT0 = SDL_GetTicks(); flashC = c; flashMax = a; flashLen = len; } }
+static Uint32 splashT0 = 0; static bool splashOn = false;
+static void splashStart() { splashOn = true; splashT0 = SDL_GetTicks(); }
+static bool splashActive() { return splashOn && (SDL_GetTicks() - splashT0) < 3400; }
+static Uint32 goT0 = 0; static int goSeen = -1;
+
+static void gradRectH(float x, float y, float w, float h, Col l, Col r) {
+    SDL_Vertex v[6];
+    SDL_FPoint p[4] = {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}};
+    Col cc[4] = {l, r, r, l};
+    int idx[6] = {0, 1, 2, 0, 2, 3};
+    for (int i = 0; i < 6; i++) { v[i].position = p[idx[i]]; v[i].color = cc[idx[i]]; v[i].tex_coord = {0, 0}; }
+    SDL_RenderGeometry(R, nullptr, v, 6, nullptr, 0);
+}
+static void rays(float cx, float cy, float len, int n, float rot, Col c, int a) {
+    SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_ADD);
+    std::vector<SDL_Vertex> v;
+    for (int i = 0; i < n; i++) {
+        float a0 = rot + 6.2831853f * i / n, a1 = a0 + 3.1415926f / n * 0.8f;
+        SDL_Vertex t[3];
+        t[0].position = {cx, cy}; t[0].color = {c.r, c.g, c.b, (Uint8)a};
+        t[1].position = {cx + len * cosf(a0), cy + len * sinf(a0)}; t[1].color = {c.r, c.g, c.b, 0};
+        t[2].position = {cx + len * cosf(a1), cy + len * sinf(a1)}; t[2].color = {c.r, c.g, c.b, 0};
+        for (auto& q : t) { q.tex_coord = {0, 0}; v.push_back(q); }
+    }
+    flushTris(v);
+    SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
+}
+static void glowDot(float x, float y, float r, Col c, int a) {
+    SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_ADD);
+    for (int i = 3; i >= 1; i--) fillCircle(x, y, r * i / 2.0f, c, a / (i * 2));
+    SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
+}
+static void sparkle(float x, float y, float r, Col c, int a) {
+    SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_ADD);
+    drawLine(x - r, y, x + r, y, 1.6f, {c.r, c.g, c.b, (Uint8)a});
+    drawLine(x, y - r, x, y + r, 1.6f, {c.r, c.g, c.b, (Uint8)a});
+    fillCircle(x, y, r * 0.35f, {255, 255, 255, 255}, a);
+    SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
+}
+static void drawRings() {
+    Uint32 now = SDL_GetTicks(); static Uint32 last = 0;
+    float dt = last ? std::min(0.05f, (now - last) / 1000.0f) : 0.016f; last = now;
+    for (auto& r : rings) r.life += dt - (r.delay > 0 ? 0 : 0);
+    for (auto& r : rings) {
+        float t = r.life - r.delay;
+        if (t < 0) continue;
+        float k = t / r.max; if (k > 1) continue;
+        float e = 1 - (1 - k) * (1 - k);
+        SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_ADD);
+        ringCircle(r.x, r.y, 8 + r.r1 * e, std::max(1.5f, r.th * (1 - k)), r.c, (int)(220 * (1 - k)));
+        SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
+    }
+    rings.erase(std::remove_if(rings.begin(), rings.end(), [](const Ring& r) { return r.life - r.delay > r.max; }), rings.end());
+}
+
+static void drawBackground() {
+    float t = SDL_GetTicks() / 1000.0f;
+    Col ac = C_GREEN;
+    fillCircle(180 + 90 * sinf(t * 0.13f), 150 + 60 * cosf(t * 0.11f), 330, ac, 30);
+    fillCircle(1120 + 80 * cosf(t * 0.09f), 600 + 50 * sinf(t * 0.14f), 300, ac, 26);
+    for (int i = 0; i < 9; i++) {
+        float sp = 14.0f + (i * 7) % 11, size = 70.0f + (i * 37) % 60;
+        float y = (float)H + 90 - fmodf(t * sp + i * 131.0f, (float)H + 180.0f);
+        float x = 40.0f + (i * 149) % (W - 80) + 22.0f * sinf(t * 0.4f + i);
+        drawPiece(i & 1, 1 + (i * 5) % 6, x, y, size, 30, false, 14.0 * sin(t * 0.3 + i));
+    }
+    if (fxOn) {
+        for (int i = 0; i < 34; i++) {
+            float x = (float)((i * 7919) % W), y = (float)((i * 104729) % H);
+            float tw = 0.5f + 0.5f * sinf(t * (0.6f + (i % 5) * 0.25f) + i * 1.7f);
+            if (tw > 0.55f) sparkle(x, y, 2.0f + 3.5f * tw, i % 3 == 0 ? ac : Col{255, 255, 255, 255}, (int)(120 * tw));
+        }
+        float ph = fmodf(t, 9.0f);
+        if (ph < 0.9f) {
+            float k = ph / 0.9f, sx = 1100 - 700 * k, sy = 40 + 260 * k;
+            SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_ADD);
+            for (int i = 0; i < 12; i++) drawLine(sx + i * 9.0f, sy - i * 5.2f, sx + (i + 1) * 9.0f, sy - (i + 1) * 5.2f, 3.0f - i * 0.2f, {255, 255, 255, (Uint8)((12 - i) * 14 * (1 - k))});
+            SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
+        }
+    }
+}
+
 
 static int selSq = -1;
 static std::vector<Move> selMoves;
@@ -668,7 +774,15 @@ static int promoSel = 0;
 struct Anim { bool on = false; int from = 0, to = 0; Uint32 t0 = 0; };
 static Anim anim;
 
-static const Pos& cur() { return G.hist.back(); }
+struct RevItem { int q = 0, loss = 0, rsn = 0, rarg = 0; std::string better; Move bm; };
+static bool reviewing = false;
+static int revPly = 0;
+static std::vector<RevItem> rev;
+static std::vector<SDL_atomic_t> revFlag;
+static SDL_Thread* revTh = nullptr;
+static SDL_atomic_t revCancel;
+static void stopReview();
+static const Pos& cur() { return reviewing ? G.hist[revPly] : G.hist.back(); }
 
 static bool isFlipped() {
     if (G.two) return orient == OR_AUTO && !cur().wtm;
@@ -757,12 +871,13 @@ static void updateResult() {
 static void clearSel() { selSq = -1; selMoves.clear(); promoOpen = false; promoMoves.clear(); }
 
 static void newGame() {
+    stopReview();
     G.hist.clear(); G.mv.clear(); G.san.clear(); G.hm.clear();
     G.hist.push_back(startPos());
     G.hm.push_back(0);
     G.gen++;
     G.ms0 = CLOCK_MS[clockIdx]; G.ms[0] = G.ms[1] = G.ms0;
-    G.rewarded = false; G.fbQ = -1; G.fbPly = -1; pendOn = false;
+    G.rewarded = false; G.fbQ = -1; G.fbPly = -1; pendOn = false; G.cmsg.clear(); G.csub.clear(); G.cmQ = -1; G.cmMood = 0;
     clearSel();
     hintValid = false;
     hintFrom = -1;
@@ -776,7 +891,6 @@ static void playMove(const Move& m) {
     hintFrom = -1;
     const Pos& p = cur();
     bool isCap = p.b[m.to] != 0 || (abs(p.b[m.from]) == 1 && (m.from % 8) != (m.to % 8));
-    if (screen == SCR_GAME && !G.two && coachOn && p.wtm == G.humanWhite) { pendOn = true; pendPos = p; pendMove = m; pendPly = (int)G.mv.size(); }
     bool reset = abs(p.b[m.from]) == 1 || p.b[m.to] != 0;
     std::string s = toSan(p, m);
     Pos n = makeMove(p, m);
@@ -787,12 +901,24 @@ static void playMove(const Move& m) {
     G.gen++;
     clearSel();
     hintValid = false;
-    bool slide = !(G.two && orient == OR_AUTO);   // the board turns around in auto-flip, so no slide there
+    bool slide = !(G.two && orient == OR_AUTO) && !skipAnimOnce; skipAnimOnce = false;   // the board turns around in auto-flip, so no slide there
     anim.on = slide; anim.from = m.from; anim.to = m.to; anim.t0 = SDL_GetTicks();
     updateResult();
     if (fxOn && (screen == SCR_GAME || screen == SCR_PUZZLE)) {
         playSfx(inCheck(cur()) ? SFX_CHECK : isCap ? SFX_CAPTURE : SFX_MOVE);
-        if (isCap) { SDL_Rect r = sqRect(m.to); spawnBurst(r.x + SQ / 2.0f, r.y + SQ / 2.0f, 16, p.wtm ? Col{240, 240, 236, 255} : Col{70, 68, 64, 255}); }
+        SDL_Rect r = sqRect(m.to); float cx = r.x + SQ / 2.0f, cy = r.y + SQ / 2.0f;
+        if (isCap) {
+            spawnBurst(cx, cy, 16, p.wtm ? Col{240, 240, 236, 255} : Col{70, 68, 64, 255});
+            spawnSparks(cx, cy, 20, C_AMBER, 0.15f);
+            spawnRing(cx, cy, SQ * 1.25f, {255, 255, 255, 255}, 0.18f, 0.45f, 5);
+            fxShake(abs(p.b[m.to]) >= 5 ? 8.f : 3.5f);
+        } else spawnRing(cx, cy, SQ * 0.8f, C_GREEN, 0.2f, 0.45f, 4);
+        if (inCheck(cur()) && G.result == 0) { fxFlash({230, 50, 50, 255}, 70, 0.5f); fxShake(5.f); spawnRing(cx, cy, SQ * 1.6f, C_RED, 0.2f, 0.6f, 6); }
+        if (G.result != 0 && G.result != 3 && inCheck(cur())) {
+            fxFlash({255, 255, 255, 255}, 170, 0.7f); fxShake(11.f);
+            spawnSparks(cx, cy, 50, C_AMBER, 0.2f);
+            for (int i = 0; i < 3; i++) spawnRing(cx, cy, SQ * (2.0f + i), i == 1 ? C_AMBER : Col{255, 255, 255, 255}, 0.2f + i * 0.12f, 0.8f, 7);
+        }
     }
 }
 
@@ -826,31 +952,94 @@ struct Job {
     Pos pos;
     int depth = 1, noise = 0, rnd = 0;
     Move res = {0, 0, 0};
-    bool analyze = false; Pos anPos; Move anMove = {0, 0, 0}; int anPly = 0, q = -1, loss = 0;
+    bool analyze = false; Pos anPos; Move anMove = {0, 0, 0}; int anPly = 0, q = -1, loss = 0, rsn = 0, rarg = 0; std::string better;
+    bool selfAn = false; int selfQ = -1;
     SDL_atomic_t done;
     SDL_Thread* th = nullptr;
     Uint32 start = 0;
 };
 static Job J;
 
-// coach review: how much worse was the played move than the best one (depth-3 search, centipawns)
-static void analyzeMove(const Pos& p, const Move& m, int& q, int& loss) {
+// coach review: how much worse was the played move than the best one (depth-3 search, centipawns) + a reason
+static int pieceValC(int t) { static const int v[7] = {0, 1, 3, 3, 5, 9, 100}; return v[t < 0 ? -t : t]; }
+struct AnRes { int q = 0, loss = 0, rsn = 0, rarg = 0; std::string better; Move bm; };
+static AnRes analyzeFull(const Pos& p, const Move& m) {
+    AnRes a;
     std::vector<Move> ms; legalMoves(p, ms);
-    int best = -1000000, played = -1000000;
+    int best = -1000000, played = -1000000; Move bm = ms.empty() ? m : ms[0];
     for (auto& x : ms) {
         int sc = -nega(makeMove(p, x), 2, -100000, 100000, 1);
         sc = std::max(-3000, std::min(3000, sc));
-        if (sc > best) best = sc;
+        if (sc > best) { best = sc; bm = x; }
         if (x.from == m.from && x.to == m.to && x.promo == m.promo) played = sc;
     }
-    loss = std::max(0, best - played);
-    q = loss <= 8 ? 0 : loss <= 30 ? 1 : loss <= 70 ? 2 : loss <= 150 ? 3 : loss <= 320 ? 4 : 5;
+    a.bm = bm;
+    a.loss = std::max(0, best - played);
+    a.loss = std::min(a.loss, 5000);
+    a.q = a.loss <= 8 ? 0 : a.loss <= 30 ? 1 : a.loss <= 70 ? 2 : a.loss <= 150 ? 3 : a.loss <= 320 ? 4 : 5;
+    if (a.q >= 3) {
+        auto mated = [](const Pos& n) { std::vector<Move> t; legalMoves(n, t); return t.empty() && inCheck(n); };
+        Pos nb = makeMove(p, bm);
+        bool bestMates = mated(nb);
+        Pos n = makeMove(p, m);
+        std::vector<Move> rep; legalMoves(n, rep);
+        bool allowsMate = false; int hang = 0;
+        for (auto& r : rep) {
+            Pos n2 = makeMove(n, r);
+            if (mated(n2)) allowsMate = true;
+            int cap = n.b[r.to] < 0 ? -n.b[r.to] : n.b[r.to];
+            if (cap >= 2 && cap < 6) {
+                int att = n.b[r.from] < 0 ? -n.b[r.from] : n.b[r.from];
+                std::vector<Move> t; legalMoves(n2, t);
+                bool recap = false; for (auto& x : t) if (x.to == r.to) recap = true;
+                if ((!recap || pieceValC(cap) > pieceValC(att)) && pieceValC(cap) > pieceValC(hang)) hang = cap;
+            }
+        }
+        int capBest = p.b[bm.to] < 0 ? -p.b[bm.to] : p.b[bm.to];
+        if (bestMates) a.rsn = 4;
+        else if (allowsMate) a.rsn = 2;
+        else if (hang) { a.rsn = 1; a.rarg = hang; }
+        else if (capBest >= 2 && capBest < 6 && p.b[m.to] == 0) { a.rsn = 3; a.rarg = capBest; }
+        else { a.rsn = 0; a.better = toSan(p, bm); }
+    }
+    return a;
 }
+
+static int revFn(void*) {
+    for (int i = 0; i < (int)G.mv.size(); i++) {
+        if (SDL_AtomicGet(&revCancel)) break;
+        if ((i % 2 == 0) != G.humanWhite) continue;
+        AnRes a = analyzeFull(G.hist[i], G.mv[i]);
+        RevItem& r = rev[i]; r.q = a.q; r.loss = a.loss; r.rsn = a.rsn; r.rarg = a.rarg; r.better = a.better; r.bm = a.bm;
+        SDL_AtomicSet(&revFlag[i], 1);
+    }
+    return 0;
+}
+static void stopReview() {
+    if (revTh) { SDL_AtomicSet(&revCancel, 1); SDL_WaitThread(revTh, nullptr); revTh = nullptr; }
+    reviewing = false;
+}
+static bool revAvailable() { return screen == SCR_GAME && !G.two && coachOn && G.result != 0 && !reviewing && G.mv.size() >= 2; }
+static SDL_Rect revBtnRect() { return {BX + 4 * SQ - 175, BY + 4 * SQ + 51, 350, 40}; }
+static bool revReady(int i) { return reviewing && i >= 0 && i < (int)revFlag.size() && SDL_AtomicGet(&revFlag[i]); }
+static void startReview() {
+    stopReview();
+    int n = (int)G.mv.size();
+    rev.assign(n, RevItem()); revFlag.assign(n, SDL_atomic_t());
+    for (auto& f : revFlag) SDL_AtomicSet(&f, 0);
+    SDL_AtomicSet(&revCancel, 0);
+    anim.on = false; clearSel(); hintValid = false;
+    revPly = G.humanWhite ? 0 : 1;
+    reviewing = true;
+    revTh = SDL_CreateThread(revFn, "review", nullptr);
+}
+static void revStep(int d) { int n = revPly + 2 * d; if (n >= 0 && n < (int)G.mv.size()) revPly = n; }
 
 static int jobMain(void* p) {
     Job* j = (Job*)p;
-    if (j->analyze) analyzeMove(j->anPos, j->anMove, j->q, j->loss);
+    if (j->analyze) { AnRes a = analyzeFull(j->anPos, j->anMove); j->q = a.q; j->loss = a.loss; j->rsn = a.rsn; j->rarg = a.rarg; j->better = a.better; }
     j->res = bestMove(j->pos, j->depth, j->noise, j->rnd);
+    if (j->selfAn) { AnRes b = analyzeFull(j->pos, j->res); j->selfQ = b.q; }
     SDL_AtomicSet(&j->done, 1);
     return 0;
 }
@@ -858,7 +1047,7 @@ static int jobMain(void* p) {
 static void startJob(int kind, int depth, int noise, int rnd) {
     J.active = true; J.kind = kind; J.gen = G.gen; J.pos = cur();
     J.depth = depth; J.noise = noise; J.rnd = rnd;
-    J.analyze = (kind == 0 && pendOn); J.q = -1;
+    J.analyze = (kind == 0 && pendOn); J.q = -1; J.selfAn = (kind == 0 && G.coachGame); J.selfQ = -1;
     if (J.analyze) { J.anPos = pendPos; J.anMove = pendMove; J.anPly = pendPly; }
     pendOn = false;
     SDL_AtomicSet(&J.done, 0);
@@ -866,6 +1055,20 @@ static void startJob(int kind, int depth, int noise, int rnd) {
     J.th = SDL_CreateThreadWithStackSize(jobMain, "think", 1 << 20, &J);
     if (!J.th) jobMain(&J); // fallback: think on the main thread
 }
+
+static bool persLang() { return !strcmp(LANGS[langIdx].code, "en") || !strcmp(LANGS[langIdx].code, "ro"); }
+static std::string coachLine(int ci, int idx) { return COACHES[ci].L[!strcmp(LANGS[langIdx].code, "ro") ? 1 : 0][idx]; }
+static std::string pieceNameC(int t) { return t == 2 ? tr(S_KNIGHT) : t == 3 ? tr(S_BISHOP) : t == 4 ? tr(S_ROOK) : t == 5 ? tr(S_QUEEN) : tr(S_PAWN); }
+static std::string reasonText(int rsn, int rarg, const std::string& better) {
+    switch (rsn) {
+    case 1: return trf(S_R1, pieceNameC(rarg));
+    case 2: return tr(S_R2);
+    case 3: return trf(S_R3, pieceNameC(rarg));
+    case 4: return tr(S_R4);
+    default: return better.empty() ? std::string() : trf(S_R0, better);
+    }
+}
+static std::string qSpeech(int ci, int q, int variant) { return persLang() ? coachLine(ci, 1 + q * 2 + (variant & 1)) : std::string(tr(S_Q0T + 2 * q)); }
 
 static void updateJobs() {
     if (J.active && SDL_AtomicGet(&J.done)) {
@@ -877,10 +1080,19 @@ static void updateJobs() {
             if (J.gen == G.gen && G.result == 0) {
                 if (J.kind == 0 && J.analyze && J.q >= 0) {
                     G.fbQ = J.q; G.fbLoss = J.loss; G.fbPly = J.anPly;
+                    G.cmsg = qSpeech(coachIdx, J.q, J.anPly); G.cmQ = J.q; G.cmWho = 0;
+                    G.csub = J.q >= 3 ? reasonText(J.rsn, J.rarg, J.better) : std::string();
+                    G.cmMood = J.q <= 1 ? 1 : J.q == 2 ? 0 : J.q == 3 ? 3 : 4;
                     if (fxOn) playSfx(J.q <= 1 ? SFX_GOOD : J.q >= 4 ? SFX_BAD : SFX_TICK);
                 }
-                if (J.kind == 0) playMove(J.res);
-                else { hintMv = J.res; hintValid = true; hintSan = toSan(cur(), hintMv); }
+                if (J.kind == 0) {
+                    playMove(J.res);
+                    if (G.coachGame && J.selfQ >= 3) {
+                        G.cmsg = std::string(!strcmp(LANGS[langIdx].code, "ro") ? COACHES[coachIdx].L[1][16 + J.selfQ - 3] : COACHES[coachIdx].L[0][16 + J.selfQ - 3]);
+                        G.csub.clear(); G.cmQ = J.selfQ; G.cmWho = 1; G.cmMood = 2;
+                    }
+                }
+                if (J.kind != 0) { hintMv = J.res; hintValid = true; hintSan = toSan(cur(), hintMv); }
             }
         }
     }
@@ -926,6 +1138,10 @@ static void updateGameEnd() {
     }
     const Bot& b = BOTS[botIdx];
     bool won = G.result != 3 && ((G.result == 1) == G.humanWhite);
+    if (G.coachGame) {
+        std::string l = coachLine(coachIdx, G.result == 3 ? 15 : won ? 14 : 13);
+        G.cmsg = l; G.csub.clear(); G.cmQ = -2; G.cmWho = 1; G.cmMood = G.result == 3 ? 0 : won ? 4 : 1;
+    }
     stPlayed++;
     int gain;
     if (G.result == 3) { stDrawn++; gain = 10 + b.elo / 100; if (fxOn) playSfx(SFX_DRAW); }
@@ -972,7 +1188,7 @@ static std::string openingName() {
 
 // ------------------------------------------------------------------ layout & buttons
 
-enum Btn { B_HINT, B_UNDO, B_NEW, B_MENU, M_WHITE, M_BLACK, M_TWO, M_SETTINGS, M_PLAY, B_BACK, M_CLOCK, B_COUNT };
+enum Btn { B_HINT, B_UNDO, B_NEW, B_MENU, M_WHITE, M_BLACK, M_TWO, M_SETTINGS, M_PLAY, B_BACK, M_CLOCK, M_COACH, B_COUNT };
 static SDL_Rect btnRect[B_COUNT];
 
 static void layoutButtons() {
@@ -980,9 +1196,10 @@ static void layoutButtons() {
     for (int i = 0; i < 4; i++) btnRect[i] = {PX + 24 + i * (bw + 12), 604, bw, 60};
     btnRect[M_WHITE]    = {PX + 140, 504, 178, 48};
     btnRect[M_BLACK]    = {PX + 326, 504, 178, 48};
-    btnRect[M_TWO]      = {PX + 24, 560, 188, 48};
-    btnRect[M_CLOCK]    = {PX + 220, 560, 204, 48};
-    btnRect[M_SETTINGS] = {PX + 432, 560, 80, 48};
+    btnRect[M_TWO]      = {PX + 24, 560, 128, 48};
+    btnRect[M_CLOCK]    = {PX + 160, 560, 140, 48};
+    btnRect[M_COACH]    = {PX + 308, 560, 128, 48};
+    btnRect[M_SETTINGS] = {PX + 444, 560, 68, 48};
     btnRect[M_PLAY]     = {PX + 24, 618, 480, 56};
     btnRect[B_BACK]     = {PX + 24, 618, 480, 56};
 }
@@ -992,6 +1209,9 @@ static SDL_Rect cardRect(int i) { return {PX + 24 + (i % 2) * 244, 126 + (i / 2)
 static SDL_Rect themeRect(int i) { return {PX + 24 + (i % 2) * 244, 176 + (i / 2) * 62, 236, 56}; }
 static SDL_Rect langRect(int i) { return {PX + 24 + (i % 2) * 244, 176 + (i / 2) * 54, 236, 48}; }
 static SDL_Rect tabRect(int i) { return {PX + 24 + i * 165, 124, 158, 40}; }
+static SDL_Rect coachCardRect(int i) { return {PX + 24 + (i % 2) * 244, 132 + (i / 2) * 58, 236, 52}; }
+static SDL_Rect eloChip(int i) { return {PX + 24 + i * 70, 466, 64, 30}; }
+static SDL_Rect pieceChip(int i) { return {PX + 24 + i * 70, 568, 64, 46}; }
 static SDL_Rect optRect(int i) { return {PX + 24, 184 + i * 76, PW - 48, 64}; }
 
 static SDL_Rect promoPanel() { return {BX + 56, BY + 192, 464, 192}; }
@@ -1019,8 +1239,15 @@ static int sqAt(int x, int y) {
 }
 
 static void startGame(bool two) {
-    G.two = two;
+    G.two = two; G.coachGame = false;
     if (!two) botIdx = menuSel;
+    newGame();
+    screen = SCR_GAME;
+}
+
+static void startCoachGame() {
+    G.two = false; G.coachGame = true;
+    botIdx = COACH_BOT[coachElo];
     newGame();
     screen = SCR_GAME;
 }
@@ -1034,6 +1261,10 @@ static void learnAct(int a);
 
 static void pressButton(int b) {
     if (screen == SCR_PUZZLE) { puzzleButton(b); return; }
+    if (reviewing && screen == SCR_GAME) {
+        if (b == B_HINT) revStep(-1); else if (b == B_UNDO) revStep(1); else if (b == B_NEW || b == B_MENU) stopReview();
+        return;
+    }
     switch (b) {
     case B_HINT: if (G.two) cycleOrient(); else requestHint(); break;
     case B_UNDO: if (!J.active || J.kind != 1) undo(); break;
@@ -1044,7 +1275,8 @@ static void pressButton(int b) {
     case M_TWO: startGame(true); break;
     case M_SETTINGS: screen = SCR_SETTINGS; break;
     case M_CLOCK: clockIdx = (clockIdx + 1) % NCLOCK; saveSettings(); break;
-    case M_PLAY: startGame(false); break;
+    case M_PLAY: if (screen == SCR_COACHES) startCoachGame(); else startGame(false); break;
+    case M_COACH: screen = SCR_COACHES; break;
     case B_BACK: saveSettings(); screen = SCR_MENU; break;
     }
 }
@@ -1096,14 +1328,24 @@ static void onTap(int x, int y) {
         if (hit(homeTabRect(2), x, y)) { screen = SCR_PROFILE; return; }
         for (int i = 0; i < NBOTS; i++)
             if (hit(cardRect(i), x, y)) { if (menuSel == i) startGame(false); else menuSel = i; return; }
-        for (int b : {M_WHITE, M_BLACK, M_TWO, M_CLOCK, M_SETTINGS, M_PLAY}) if (hit(btnRect[b], x, y)) { pressButton(b); return; }
+        for (int b : {M_WHITE, M_BLACK, M_TWO, M_CLOCK, M_COACH, M_SETTINGS, M_PLAY}) if (hit(btnRect[b], x, y)) { pressButton(b); return; }
+        return;
+    }
+    if (screen == SCR_COACHES) {
+        for (int i = 0; i < NCOACH; i++) if (hit(coachCardRect(i), x, y)) { if (coachIdx == i) startCoachGame(); else { coachIdx = i; saveSettings(); } return; }
+        for (int i = 0; i < 7; i++) if (hit(eloChip(i), x, y)) { coachElo = i; saveSettings(); return; }
+        if (hit(btnRect[M_TWO], x, y)) { screen = SCR_MENU; return; }
+        for (int b : {M_WHITE, M_BLACK, M_CLOCK, M_PLAY}) if (hit(btnRect[b], x, y)) { pressButton(b); return; }
         return;
     }
     if (screen == SCR_SETTINGS) {
         for (int i = 0; i < 3; i++) if (hit(tabRect(i), x, y)) { setFocus = i; return; }
         if (setFocus == 2) {
             for (int i = 0; i < 2; i++) if (hit(optRect(i), x, y)) { optSel = i; if (i == 0) soundOn = !soundOn; else coachOn = !coachOn; saveSettings(); if (i == 0) playSfx(SFX_GOOD); return; }
-        } else if (setFocus == 0) { for (int i = 0; i < NTHEMES; i++) if (hit(themeRect(i), x, y)) { setTheme(i); saveSettings(); return; } }
+        } else if (setFocus == 0) {
+            for (int i = 0; i < NTHEMES; i++) if (hit(themeRect(i), x, y)) { setTheme(i); saveSettings(); return; }
+            for (int i = 0; i < NPT; i++) if (hit(pieceChip(i), x, y)) { pieceTheme = i; saveSettings(); return; }
+        }
         else { for (int i = 0; i < NLANGS; i++) if (hit(langRect(i), x, y)) { setLang(i); saveSettings(); return; } }
         if (hit(btnRect[B_BACK], x, y)) pressButton(B_BACK);
         return;
@@ -1114,6 +1356,7 @@ static void onTap(int x, int y) {
         if (!hit(promoPanel(), x, y)) { promoOpen = false; promoMoves.clear(); }
         return;
     }
+    if (revAvailable() && hit(revBtnRect(), x, y)) { startReview(); return; }
     for (int b : {B_HINT, B_UNDO, B_NEW, B_MENU}) if (hit(btnRect[b], x, y)) { pressButton(b); return; }
     int sq = sqAt(x, y);
     if (sq >= 0) boardSelect(sq);
@@ -1122,12 +1365,40 @@ static void onTap(int x, int y) {
 enum Act { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_A, A_B, A_X, A_Y, A_ZL, A_ZR, A_PLUS, A_MINUS, A_L, A_R };
 
 static void doAct(int a) {
+    if (splashActive()) { splashOn = false; return; }
     if (a == A_PLUS) { running = false; return; }
     if (a == A_ZR) { applyTheme(themeIdx + 1); saveSettings(); return; }
+    if (screen == SCR_GAME) {
+        if (reviewing) {
+            if (a == A_LEFT || a == A_UP || a == A_X) revStep(-1);
+            else if (a == A_RIGHT || a == A_DOWN || a == A_A || a == A_Y) revStep(1);
+            else if (a == A_B || a == A_ZL || a == A_MINUS) stopReview();
+            return;
+        }
+        if (a == A_Y && revAvailable()) { startReview(); return; }
+    }
     if (screen == SCR_LEARN || screen == SCR_PLIST || screen == SCR_LLIST) { learnAct(a); return; }
     if (screen == SCR_PUZZLE && a == A_MINUS) { pressButton(B_NEW); return; }
     if (screen == SCR_PROFILE) {
         if (a == A_L) screen = SCR_LEARN; else if (a == A_R || a == A_B || a == A_A) screen = SCR_MENU;
+        return;
+    }
+    if (screen == SCR_COACHES) {
+        int r = coachIdx / 2, c = coachIdx % 2;
+        switch (a) {
+        case A_UP: r = std::max(0, r - 1); break;
+        case A_DOWN: r = std::min(3, r + 1); break;
+        case A_LEFT: c = 0; break;
+        case A_RIGHT: c = 1; break;
+        case A_A: startCoachGame(); return;
+        case A_B: screen = SCR_MENU; return;
+        case A_X: G.humanWhite = !G.humanWhite; return;
+        case A_ZL: clockIdx = (clockIdx + 1) % NCLOCK; saveSettings(); return;
+        case A_L: coachElo = std::max(0, coachElo - 1); saveSettings(); return;
+        case A_R: coachElo = std::min(6, coachElo + 1); saveSettings(); return;
+        default: return;
+        }
+        int ni = r * 2 + c; if (ni < NCOACH) coachIdx = ni; saveSettings();
         return;
     }
     if (a == A_L || a == A_R) { if (screen == SCR_MENU) screen = (a == A_L) ? SCR_PROFILE : SCR_LEARN; return; }
@@ -1141,6 +1412,7 @@ static void doAct(int a) {
         case A_A: startGame(false); return;
         case A_X: G.humanWhite = !G.humanWhite; return;
         case A_Y: screen = SCR_SETTINGS; return;
+        case A_B: screen = SCR_COACHES; return;
         case A_MINUS: startGame(true); return;
         case A_ZL: clockIdx = (clockIdx + 1) % NCLOCK; saveSettings(); return;
         default: return;
@@ -1149,6 +1421,7 @@ static void doAct(int a) {
         return;
     }
     if (screen == SCR_SETTINGS) {
+        if (a == A_X) { pieceTheme = (pieceTheme + 1) % NPT; saveSettings(); return; }
         if (a == A_B || (a == A_A && setFocus != 2)) { pressButton(B_BACK); return; }
         if (setFocus == 2) {
             if (a == A_UP) optSel = 0;
@@ -1206,9 +1479,38 @@ static void doAct(int a) {
     }
 }
 
+static bool beginDrag(int x, int y) {
+    if ((screen != SCR_GAME && screen != SCR_PUZZLE) || promoOpen) return false;
+    int sq = sqAt(x, y);
+    if (sq < 0 || !humanTurn()) return false;
+    int sd = G.two ? (cur().wtm ? 1 : -1) : (G.humanWhite ? 1 : -1);
+    if (cur().b[sq] * sd <= 0) return false;
+    showCursor = false;
+    dragWasSel = (selSq == sq);
+    if (!dragWasSel) boardSelect(sq);
+    if (selSq != sq) return false;
+    dragOn = true; dragMoved = false; dragSq = sq; dragX = dragSX = x; dragY = dragSY = y;
+    return true;
+}
+static void pointerDown(int x, int y) { if (splashActive()) { splashOn = false; return; } if (!beginDrag(x, y)) onTap(x, y); }
+static void pointerMove(int x, int y) {
+    if (!dragOn) return;
+    dragX = x; dragY = y;
+    if (abs(x - dragSX) + abs(y - dragSY) > 14) dragMoved = true;
+}
+static void pointerUp(int x, int y) {
+    if (!dragOn) return;
+    dragOn = false;
+    if (dragMoved) {
+        int t = sqAt(x, y); bool ok = false;
+        for (auto& m : selMoves) if (m.to == t) ok = true;
+        if (ok) { skipAnimOnce = true; boardSelect(t); }
+    } else if (dragWasSel) clearSel();
+}
+
 // ------------------------------------------------------------------ icons & buttons
 
-enum Icon { I_NONE, I_BULB, I_UNDO, I_PLUS, I_GRID, I_PLAY, I_WHITE, I_BLACK, I_TWO, I_GEAR, I_FLIP, I_BACK, I_CLOCK };
+enum Icon { I_NONE, I_BULB, I_UNDO, I_PLUS, I_GRID, I_PLAY, I_WHITE, I_BLACK, I_TWO, I_GEAR, I_FLIP, I_BACK, I_CLOCK, I_PERSON };
 
 static void drawIcon(int id, float cx, float cy, Col c) {
     switch (id) {
@@ -1262,6 +1564,10 @@ static void drawIcon(int id, float cx, float cy, Col c) {
             addTri(v, p1, q1, q0, c);
             flushTris(v);
         }
+        break;
+    case I_PERSON:
+        fillCircle(cx, cy - 4, 5.5f, c);
+        fillEllipse(cx, cy + 10, 10, 8, c);
         break;
     case I_CLOCK:
         ringCircle(cx, cy, 10, 3, c);
@@ -1341,11 +1647,26 @@ static void drawBoard() {
         SDL_Rect r = sqRect(sq);
         bool light = ((sq / 8) + (sq % 8)) % 2 == 0;
         fillRect(r.x, r.y, r.w, r.h, light ? th.light : th.dark);
-        if (!G.mv.empty() && (sq == G.mv.back().from || sq == G.mv.back().to)) fillRect(r.x, r.y, r.w, r.h, {255, 205, 40, 255}, 120);
+        if (!reviewing && !G.mv.empty() && (sq == G.mv.back().from || sq == G.mv.back().to)) fillRect(r.x, r.y, r.w, r.h, {255, 205, 40, 255}, 120);
         if (sq == selSq) fillRect(r.x, r.y, r.w, r.h, {255, 235, 70, 255}, 150);
         if (sq == kingSq) {
             fillCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, SQ * 0.62f, {255, 40, 40, 255}, 60);
             fillCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, SQ * 0.46f, {235, 50, 50, 255}, 150);
+        }
+    }
+    if (fxOn) {   // light sweep across the board
+        float ph = fmodf(SDL_GetTicks() / 1000.0f, 8.0f) / 1.8f;
+        if (ph < 1.0f) {
+            SDL_Rect clip = {BX, BY, 8 * SQ, 8 * SQ}; SDL_RenderSetClipRect(R, &clip);
+            float bx = BX - 120 + ph * (8 * SQ + 300), sk = 120;
+            SDL_Vertex v[12]; int n = 0;
+            auto vtx = [&](float x, float y, Uint8 a) { SDL_Vertex q; q.position = {x, y}; q.color = {255, 255, 255, a}; q.tex_coord = {0, 0}; v[n++] = q; };
+            vtx(bx - 80 - sk, BY + 8 * SQ, 0); vtx(bx - 80, (float)BY, 0); vtx(bx, (float)BY, 46);
+            vtx(bx - 80 - sk, BY + 8 * SQ, 0); vtx(bx, (float)BY, 46); vtx(bx - sk, BY + 8 * SQ, 46);
+            vtx(bx - sk, BY + 8 * SQ, 46); vtx(bx, (float)BY, 46); vtx(bx + 80, (float)BY, 0);
+            vtx(bx - sk, BY + 8 * SQ, 46); vtx(bx + 80, (float)BY, 0); vtx(bx + 80 - sk, BY + 8 * SQ, 0);
+            SDL_RenderGeometry(R, nullptr, v, 12, nullptr, 0);
+            SDL_RenderSetClipRect(R, nullptr);
         }
     }
     // coordinates
@@ -1364,31 +1685,52 @@ static void drawBoard() {
         SDL_Rect r = sqRect(m.to);
         if (m.promo && m.promo != 5) continue; // one marker per target
         if (p.b[m.to] != 0) ringCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, SQ * 0.5f, 8, {20, 20, 20, 255}, 80);
-        else fillCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, 11, {20, 20, 20, 255}, 85);
+        else fillCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, 11 + 2.0f * sinf(SDL_GetTicks() / 200.0f + m.to), {20, 20, 20, 255}, 85);
     }
     // pieces (the moving one is interpolated); in tabletop mode black's pieces face black's player
     bool rotBlack = tabletop();
     float animT = 1.0f;
     if (anim.on) {
-        animT = (SDL_GetTicks() - anim.t0) / 220.0f;
+        animT = (SDL_GetTicks() - anim.t0) / 260.0f;
         if (animT >= 1.0f) { anim.on = false; animT = 1.0f; }
     }
     for (int sq = 0; sq < 64; sq++) {
         int v = p.b[sq];
         if (!v || (anim.on && sq == anim.to)) continue;
         SDL_Rect r = sqRect(sq);
+        if (dragOn && dragMoved && sq == dragSq) continue;
+        if (sq == selSq) { float pu = 0.5f + 0.5f * sinf(SDL_GetTicks() / 180.0f); fillCircle(r.x + SQ / 2.f, r.y + SQ / 2.f + 4, SQ * (0.46f + 0.05f * pu), C_AMBER, (int)(70 + 70 * pu)); }
         if (sq == selSq) drawPiece(v > 0 ? 0 : 1, abs(v), r.x - 3.0f, r.y - 7.0f, SQ + 6.0f, 255, true, (v < 0 && rotBlack) ? 180.0 : 0.0);
         else drawPiece(v > 0 ? 0 : 1, abs(v), (float)r.x, (float)r.y, (float)SQ, 255, true, (v < 0 && rotBlack) ? 180.0 : 0.0);
     }
     if (anim.on) {
         SDL_Rect a = sqRect(anim.from), b = sqRect(anim.to);
-        float e = 1 - powf(1 - animT, 3);
+        auto ez = [](float k) { k = std::max(0.f, std::min(1.f, k)); float u = k - 1; return 1 + 2.2f * u * u * u + 1.2f * u * u; };
+        float e = ez(animT);
         int v = p.b[anim.to];
-        if (v) drawPiece(v > 0 ? 0 : 1, abs(v), a.x + (b.x - a.x) * e, a.y + (b.y - a.y) * e, (float)SQ, 255, true, (v < 0 && rotBlack) ? 180.0 : 0.0);
+        if (v) {
+            if (fxOn) for (int g = 3; g >= 1; g--) { float eg = ez(animT - g * 0.07f); drawPiece(v > 0 ? 0 : 1, abs(v), a.x + (b.x - a.x) * eg, a.y + (b.y - a.y) * eg, (float)SQ, 80 / g, false, (v < 0 && rotBlack) ? 180.0 : 0.0); }
+            float sz = SQ * (1.0f + 0.12f * sinf(3.14159f * std::min(1.f, animT)));
+            drawPiece(v > 0 ? 0 : 1, abs(v), a.x + (b.x - a.x) * e - (sz - SQ) / 2, a.y + (b.y - a.y) * e - (sz - SQ) / 2 - 6 * sinf(3.14159f * std::min(1.f, animT)), sz, 255, true, (v < 0 && rotBlack) ? 180.0 : 0.0);
+        }
+    }
+    if (dragOn && dragMoved && p.b[dragSq]) {
+        int t = sqAt(dragX, dragY);
+        bool ok = false; for (auto& m : selMoves) if (m.to == t) ok = true;
+        if (t >= 0 && ok) { SDL_Rect r = sqRect(t); fillRect(r.x, r.y, r.w, r.h, {255, 255, 255, 255}, 70); ringCircle(r.x + SQ / 2.f, r.y + SQ / 2.f, SQ * 0.5f, 5, {255, 255, 255, 255}, 190); }
+        int v = p.b[dragSq]; float sz = SQ * 1.28f;
+        drawPiece(v > 0 ? 0 : 1, abs(v), dragX - sz / 2, dragY - sz / 2 - 10, sz, 255, true, (v < 0 && rotBlack) ? 180.0 : 0.0);
     }
     if (screen == SCR_GAME && !G.two && G.fbQ >= 0 && G.fbPly >= 0 && G.fbPly < (int)G.mv.size() && G.fbPly >= (int)G.mv.size() - 2) {
         SDL_Rect r = sqRect(G.mv[G.fbPly].to);
         drawQBadge(r.x + SQ - 12.0f, r.y + 13.0f, G.fbQ);
+    }
+    if (reviewing && revReady(revPly)) {
+        const RevItem& it = rev[revPly]; const Move& m = G.mv[revPly];
+        SDL_Rect a = sqRect(m.from), b = sqRect(m.to);
+        if (it.q >= 3) { SDL_Rect c = sqRect(it.bm.from), d = sqRect(it.bm.to); drawArrow(c.x + c.w / 2.f, c.y + c.h / 2.f, d.x + d.w / 2.f, d.y + d.h / 2.f, {70, 160, 255, 230}); }
+        drawArrow(a.x + a.w / 2.f, a.y + a.h / 2.f, b.x + b.w / 2.f, b.y + b.h / 2.f, QCOL[it.q]);
+        drawQBadge(b.x + SQ - 12.0f, b.y + 13.0f, it.q);
     }
     // hint
     if (hintValid) {
@@ -1449,6 +1791,11 @@ struct Status { std::string title, sub; Col dot; };
 
 static Status statusInfo() {
     Status s;
+    if (reviewing) {
+        s.title = trf(S_REVIEW, PERSONAS[P_COACH0 + coachIdx].name);
+        int tot = 0, k = 0; for (int i = G.humanWhite ? 0 : 1; i < (int)G.mv.size(); i += 2) { tot++; if (i <= revPly) k = tot; }
+        s.sub = std::to_string(k) + " / " + std::to_string(tot); s.dot = C_BLUE; return s;
+    }
     if (G.result != 0) {
         std::string reason = G.reasonId >= 0 ? tr(G.reasonId) : "";
         if (G.result == 3) { s.title = tr(S_DRAW); s.sub = reason; s.dot = C_AMBER; return s; }
@@ -1515,6 +1862,7 @@ static void drawSideStrip(int color, int y, bool rot, const int cnt[2][7], int a
     endRT(rt, (float)BX, (float)y, w, h, rot ? 180.0 : 0.0);
 }
 
+static int oppPi() { bool c = (screen == SCR_GAME && G.coachGame) || screen == SCR_COACHES; return c ? P_COACH0 + coachIdx : botIdx; }
 static void drawPlayerBars() {
     int cnt[2][7];
     pieceCounts(cur(), cnt);
@@ -1532,8 +1880,9 @@ static void drawPlayerBars() {
     int botAdv = botWhite ? diff : -diff, youAdv = -botAdv;
     bool toMoveWhite = cur().wtm;
     int ty = 14;
-    drawAvatar(BX + 24, ty + 26, 21, botIdx);
-    drawText(fSml, std::string(b.name) + "  " + std::to_string(b.elo), BX + 56, ty + 2, C_TEXT);
+    drawAvatar(BX + 24, ty + 26, 21, oppPi());
+    if (screen == SCR_GAME && J.active && J.kind == 0 && G.result == 0) { float pu = 0.5f + 0.5f * sinf(SDL_GetTicks() / 160.0f); ringCircle(BX + 24, ty + 26.f, 24.5f, 3, C_GREEN, (int)(120 + 130 * pu)); }
+    drawText(fSml, std::string(PERSONAS[oppPi()].name) + "  " + std::to_string(b.elo), BX + 56, ty + 2, C_TEXT);
     drawCaptured(BX + 56, ty + 28, 20, G.humanWhite ? 0 : 1, cnt, botAdv);
     if (screen == SCR_GAME && G.result == 0 && (toMoveWhite == botWhite)) fillCircle(BX + 8 * SQ - 12, ty + 16, 5, C_AMBER);
     {
@@ -1546,7 +1895,7 @@ static void drawPlayerBars() {
         }
     }
     int by = BY + 8 * SQ + 12;
-    drawFace(BX + 24, by + 24, 21, C_GREEN, 5);
+    drawPortrait(BX + 24, by + 24, 21, P_YOU, 0);
     drawText(fSml, tr(S_YOU), BX + 56, by, C_TEXT);
     drawCaptured(BX + 56, by + 26, 20, G.humanWhite ? 1 : 0, cnt, youAdv);
     if (screen == SCR_GAME && G.result == 0 && (toMoveWhite == G.humanWhite)) fillCircle(BX + 8 * SQ - 12, by + 14, 5, C_GREEN);
@@ -1561,6 +1910,8 @@ static void drawPanelFrame() {
     drawText(fBig, "CHESS NX", PX + 80, 40, C_TEXT);
     drawText(fTiny, tr(S_HOMEBREW), PX + PW - 28, 54, C_DIM, 2, 200);
     fillRect(PX + 28, 88, PW - 56, 1, C_LINE);
+    gradRect((float)PX + 28, 87, 120.f, 3, C_GREEN, {C_GREEN.r, C_GREEN.g, C_GREEN.b, 0});
+    fillRect((float)PX + 18, 25, PW - 36.f, 1, {255, 255, 255, 255}, 22);   // glassy top edge
 }
 
 static void drawCoach(float cx, float cy, float r, int mood);
@@ -1575,20 +1926,45 @@ static void drawPanel() {
     drawText(fMid, st.title, PX + 76, 114, C_TEXT, 0, PW - 120);
     drawText(fTiny, st.sub, PX + 76, 146, C_DIM, 0, PW - 120);
 
-    bool coachCard = !G.two && coachOn;
-    int labelY = coachCard ? 278 : 192;
+    bool coachCard = G.coachGame && !G.two && !reviewing;
+    bool revCard = reviewing;
+    int labelY = (coachCard || revCard) ? 322 : 192;
+    if (revCard) {
+        const Persona& pr = PERSONAS[P_COACH0 + coachIdx];
+        roundRect(PX + 24, 184, PW - 48, 128, 12, C_CARD2);
+        bool rd = revReady(revPly);
+        const RevItem* it = rd ? &rev[revPly] : nullptr;
+        drawCoach(PX + 24 + 40, 184 + 50, 30, it ? (it->q <= 1 ? 1 : it->q == 2 ? 0 : it->q == 3 ? 3 : 4) : 0);
+        int tx = PX + 24 + 84, tw = PW - 48 - 84 - 14;
+        if (it) fillCircle(tx + 7.f, 184 + 20.f, 7, QCOL[it->q]);
+        std::string head = it ? std::string(tr(S_YOU)) + "  -  " + tr(S_Q0 + 2 * it->q) : std::string(pr.name);
+        drawText(fSml, head, tx + (it ? 20 : 0), 184 + 8, it ? QCOL[it->q] : C_AMBER, 0, tw - (it ? 20 : 0));
+        std::string say = it ? qSpeech(coachIdx, it->q, revPly) : std::string(tr(S_ANALYSING));
+        int yy = 184 + 38 + drawWrap(fTiny, say, tx, 184 + 38, tw, C_TEXT, 3) + 4;
+        if (it && it->q >= 3) drawWrap(fTiny, reasonText(it->rsn, it->rarg, it->better), tx, yy, tw, C_DIM, 2);
+    }
     if (coachCard) {
-        roundRect(PX + 24, 184, PW - 48, 84, 12, C_CARD2);
-        int mood = G.fbQ < 0 ? 0 : G.fbQ <= 1 ? 1 : G.fbQ == 2 ? 0 : G.fbQ == 3 ? 3 : 2;
-        drawCoach(PX + 24 + 36, 184 + 42, 26, mood);
-        int tx = PX + 24 + 76, tw = PW - 48 - 76 - 14;
-        if (G.fbQ >= 0) {
-            fillCircle(tx + 7.f, 184 + 22.f, 7, QCOL[G.fbQ]);
-            drawText(fSml, tr(S_Q0 + 2 * G.fbQ), tx + 20, 184 + 10, QCOL[G.fbQ], 0, tw - 20);
-            drawWrap(fTiny, tr(S_Q0T + 2 * G.fbQ), tx, 184 + 40, tw, C_DIM, 2);
-        } else {
-            drawWrap(fTiny, tr(S_C_HELLO), tx, 184 + 14, tw, C_DIM, 3);
+        const Persona& pr = PERSONAS[P_COACH0 + coachIdx];
+        roundRect(PX + 24, 184, PW - 48, 128, 12, C_CARD2);
+        drawCoach(PX + 24 + 40, 184 + 50, 30, G.cmMood);
+        int tx = PX + 24 + 84, tw = PW - 48 - 84 - 14;
+        bool dot = G.cmQ >= 0;
+        std::string head = pr.name;
+        if (dot) head = std::string(G.cmWho == 0 ? tr(S_YOU) : pr.name) + "  -  " + tr(S_Q0 + 2 * G.cmQ);
+        if (dot) fillCircle(tx + 7.f, 184 + 20.f, 7, QCOL[G.cmQ]);
+        drawText(fSml, head, tx + (dot ? 20 : 0), 184 + 8, dot ? QCOL[G.cmQ] : C_AMBER, 0, tw - (dot ? 20 : 0));
+        std::string say = G.cmsg.empty() ? (persLang() ? coachLine(coachIdx, 0) : std::string(tr(S_C_HELLO))) : G.cmsg;
+        int yy = 184 + 38;
+        {
+            static std::string lastSay; static Uint32 sayT0 = 0;
+            if (say != lastSay) { lastSay = say; sayT0 = SDL_GetTicks(); }
+            size_t n = fxOn ? (size_t)((SDL_GetTicks() - sayT0) / 16) : say.size();
+            std::string shown = say;
+            if (n < say.size()) { while (n > 0 && ((unsigned char)say[n] & 0xC0) == 0x80) n--; shown = say.substr(0, n); }
+            yy += drawWrap(fTiny, shown, tx, yy, tw, C_TEXT, 3) + 4;
+            if (shown.size() < say.size()) yy = 184 + 38 + 3 * (textH(fTiny) + 3) + 4 - 0;
         }
+        if (!G.csub.empty()) drawWrap(fTiny, G.csub, tx, yy, tw, C_DIM, 2);
     }
     drawText(fTiny, tr(S_MOVES), PX + 28, labelY, C_DIM);
     {
@@ -1603,7 +1979,7 @@ static void drawPanel() {
         int y = rowsY0 + (r - first) * 29;
         if ((r & 1) == 0) roundRect(PX + 24, y - 2, PW - 48, 28, 6, C_CARD2);
         drawText(fSml, std::to_string(r + 1) + ".", PX + 42, y, C_DIM);
-        bool lastW = (r * 2 == plies - 1), lastB = (r * 2 + 1 == plies - 1);
+        int hl = reviewing ? revPly : plies - 1; bool lastW = (r * 2 == hl), lastB = (r * 2 + 1 == hl);
         if (lastW) roundRect(PX + 100, y - 1, 150, 26, 6, C_GREEND);
         drawText(fSml, G.san[r * 2], PX + 112, y, C_TEXT);
         if (r * 2 + 1 < plies) {
@@ -1613,6 +1989,15 @@ static void drawPanel() {
     }
     if (plies == 0) drawText(fSml, tr(S_NOMOVES), PX + PW / 2, coachCard ? 430 : 380, C_DIM, 1, PW - 80);
 
+    if (reviewing) {
+        bool hasP = revPly >= 2, hasN = revPly + 2 < (int)G.mv.size();
+        drawButton(btnRect[B_HINT], "<", I_BACK, hasP ? 0 : 2);
+        drawButton(btnRect[B_UNDO], ">", I_NONE, hasN ? 1 : 2);
+        drawButton(btnRect[B_NEW], tr(S_BACK), I_BACK, 0);
+        drawButton(btnRect[B_MENU], tr(S_BOTS), I_GRID, 2);
+        drawText(fTiny, std::string("< >  /  A ") + tr(S_PLAY) + "    B " + tr(S_BACK), PX + PW / 2, 674, C_DIM, 1, PW - 40);
+        return;
+    }
     if (G.two) {
         static const int names[3] = {S_VIEW_TABLE, S_VIEW_AUTO, S_VIEW_FIXED};
         drawButton(btnRect[B_HINT], tr(names[orient]), I_FLIP, 0);
@@ -1656,20 +2041,45 @@ static void drawPromoDialog() {
 
 static void drawGameOver() {
     Status st = statusInfo();
-    float bw = 440, bh = 132, bx = BX + 4 * SQ - bw / 2, by = BY + 4 * SQ - bh / 2;
-    softShadow(bx, by, bw, bh, 16, 5);
-    roundRect(bx, by, bw, bh, 16, {30, 29, 27, 245});
-    fillCircle(bx + 44, by + 46, 9, st.dot);
-    drawText(fBig, st.title, (int)bx + 70, (int)by + 26, C_TEXT, 0, (int)bw - 90);
-    drawText(fSml, st.sub, (int)bx + 70, (int)by + 66, C_DIM, 0, (int)bw - 90);
-    drawText(fTiny, tr(S_GAMEOVER_TIP), (int)(bx + bw / 2), (int)by + 100, C_DIM, 1, (int)bw - 24);
+    if (goSeen != G.gen) { goSeen = G.gen; goT0 = SDL_GetTicks(); }
+    float t = fxOn ? (SDL_GetTicks() - goT0) / 1000.0f : 9.0f;
+    float k = std::min(1.0f, t / 0.5f);
+    float u = k - 1; float sc = 1 + 1.6f * u * u * u + 0.6f * u * u; sc = std::max(0.f, sc);
+    float cx = BX + 4 * SQ, cy = BY + 4 * SQ;
+    bool humanSide = !G.two;
+    bool won = G.result != 3 && (G.two || ((G.result == 1) == G.humanWhite));
+    Col rc = G.result == 3 ? Col{200, 200, 210, 255} : (G.two || won) ? C_GREEN : C_RED;
+    fillRect((float)BX, (float)BY, 8.f * SQ, 8.f * SQ, {0, 0, 0, 255}, (int)(120 * k));
+    rays(cx, cy, 340 * sc, 14, t * 0.35f, rc, 70);
+    glowDot(cx, cy, 150 * sc, rc, 60);
+    float bw = 500 * sc, bh = 214 * sc, bx = cx - bw / 2, by = cy - bh / 2;
+    softShadow(bx, by, bw, bh, 18, 6);
+    roundRect(bx - 2, by - 2, bw + 4, bh + 4, 20, rc);
+    roundRect(bx, by, bw, bh, 18, {28, 27, 25, 248});
+    gradRect(bx + 2, by + 2, bw - 4, 40 * sc, {rc.r, rc.g, rc.b, 60}, {rc.r, rc.g, rc.b, 0});
+    if (k < 0.8f) return;
+    float bob = sinf(t * 3.0f) * 2.0f;
+    if (humanSide) {
+        int pi = oppPi();
+        drawPortrait(cx - 190, cy - 6 + (won ? 0 : bob), 40, pi, G.result == 3 ? 0 : won ? 4 : 1);
+        drawPortrait(cx + 190, cy - 6 + (won ? bob : 0), 40, P_YOU, G.result == 3 ? 0 : won ? 1 : 2);
+        if (G.result != 3) drawStar(won ? cx + 190 : cx - 190, cy - 62 + (won ? bob : 0), 14, C_AMBER);
+    } else {
+        drawPiece(0, 6, cx - 224, cy - 40, 68, 255, true);
+        drawPiece(1, 6, cx + 156, cy - 40, 68, 255, true);
+    }
+    drawText(fBig, st.title, (int)cx, (int)(by + 28), C_TEXT, 1, 280);
+    drawText(fSml, st.sub, (int)cx, (int)(by + 78), rc, 1, 280);
+    if (revAvailable()) drawButton(revBtnRect(), trf(S_REVIEW, PERSONAS[P_COACH0 + coachIdx].name), I_BULB, 1);
+    else drawText(fTiny, tr(S_GAMEOVER_TIP), (int)cx, (int)(by + bh - 36), C_DIM, 1, (int)bw - 24);
+    if (fxOn && won && t < 4) { static Uint32 lastSpark = 0; if (SDL_GetTicks() - lastSpark > 120) { lastSpark = SDL_GetTicks(); spawnSparks(BX + (float)(rngNext() % (8 * SQ)), BY + 40.f + rngNext() % 200, 3, C_AMBER); } }
 }
 
 // ------------------------------------------------------------------ learn tab: Coach Kai, daily puzzle, puzzles, lessons
 
 struct LessonDef { const char* fen; int target; int goal; int titleStr; }; // goal 0 = reach the star square, 1 = deliver mate
 static int sqOf(const char* n) { return (8 - (n[1] - '0')) * 8 + (n[0] - 'a'); }
-static const LessonDef LESSONS[NLESSONS] = {
+static const LessonDef LESSONS[NLEG] = {
     {"4k3/8/8/8/8/8/8/R3K3 w - -", 8, 0, S_ROOK},        // Ra7
     {"4k3/8/8/8/8/8/P7/2B1K3 w - -", 30, 0, S_BISHOP},    // Bg5 -> index set below via sqOf
     {"4k3/8/8/8/4N3/8/P7/4K3 w - -", 42, 0, S_KNIGHT},
@@ -1680,10 +2090,16 @@ static const LessonDef LESSONS[NLESSONS] = {
     {"6k1/5ppp/8/8/8/8/8/R3K3 w - -", 0, 1, S_MATE},
 };
 static int lessonTarget(int i) {
-    static const char* t[NLESSONS] = {"a7", "g5", "c3", "g4", "d2", "d5", "e2", ""};
+    static const char* t[NLEG] = {"a7", "g5", "c3", "g4", "d2", "d5", "e2", ""};
+    if (i >= NLEG) return -1;
     return t[i][0] ? sqOf(t[i]) : -1;
 }
 
+static bool isRo() { return !strcmp(LANGS[langIdx].code, "ro"); }
+static std::string lessonTitle(int i) { return i < NLEG ? std::string(tr(LESSONS[i].titleStr)) : std::string(LESSON2[i - NLEG].title[isRo() ? 1 : 0]); }
+static std::string lessonCat(int i) { return i < NLEG ? std::string("Basics") : std::string(LESSON2[i - NLEG].cat[0]); }
+static int lessonPiece(int i) { static const int pieceOf[NLEG] = {4, 3, 2, 5, 6, 1, 4, 5}; return i < NLEG ? pieceOf[i] : LESSON2[i - NLEG].piece; }
+static std::string lessonIntro(int i) { return i < NLEG ? std::string(tr(S_L0 + i)) : std::string(LESSON2[i - NLEG].intro[isRo() ? 1 : 0]); }
 enum { TK_PUZZLE, TK_LESSON };
 struct Task {
     bool active = false;
@@ -1793,11 +2209,19 @@ static void startLesson(int idx, int from) {
     idx = (idx % NLESSONS + NLESSONS) % NLESSONS;
     taskStartCommon(from);
     T.type = TK_LESSON; T.id = idx; T.daily = false; T.kind = 0; T.sol.clear();
-    T.mode = LESSONS[idx].goal == 0 ? 1 : 2;
-    T.target = lessonTarget(idx);
-    taskLoadPosition(LESSONS[idx].fen);
-    starSq = T.target;
-    setCoach(tr(S_L0 + idx), 0);
+    if (idx >= NLEG) {
+        const Lesson2& L2 = LESSON2[idx - NLEG];
+        T.mode = 0; T.target = -1;
+        splitSol(L2.sol, T.sol);
+        taskLoadPosition(L2.fen);
+        starSq = -1;
+    } else {
+        T.mode = LESSONS[idx].goal == 0 ? 1 : 2;
+        T.target = lessonTarget(idx);
+        taskLoadPosition(LESSONS[idx].fen);
+        starSq = T.target;
+    }
+    setCoach(lessonIntro(idx), 0);
 }
 
 static int dailyIndex() { return (int)(((long long)todayDay() * 37 + 11) % NPUZZLES); }
@@ -1816,7 +2240,7 @@ static void taskFinish() {
     if (T.type == TK_LESSON) {
         if (!lsSolved[T.id]) addXP(20);
         lsSolved[T.id] = 1;
-        setCoach(tr(S_C_LDONE), 1);
+        setCoach(T.id >= NLEG ? std::string(LESSON2[T.id - NLEG].done[isRo() ? 1 : 0]) : std::string(tr(S_C_LDONE)), 1);
         if (fxOn) spawnConfetti(PX, PX + PW, 40);
     } else if (T.rush) {
         T.score++;
@@ -1884,7 +2308,7 @@ static void updateTask() {
             Move r = parseUci(cur(), T.sol[T.step]);
             taskInternal = true; playMove(r); taskInternal = false;
             T.step++;
-            setCoach(tr(T.kind == 0 ? S_C_M1 : S_C_START), 3);
+            if (T.type == TK_LESSON) setCoach(lessonIntro(T.id), 3); else setCoach(tr(T.kind == 0 ? S_C_M1 : S_C_START), 3);
         }
     }
 }
@@ -1959,46 +2383,8 @@ static int drawWrap(TTF_Font* f, const std::string& s, int x, int y, int w, Col 
 }
 
 static void drawCoach(float cx, float cy, float r, int mood) {
-    cy += sinf(SDL_GetTicks() / 500.0f) * 2.0f;
-    Col skin = {244, 206, 160, 255}, dark = {40, 38, 36, 255}, white = {255, 255, 255, 255};
-    fillCircle(cx, cy + r * 0.06f, r + 1.5f, {0, 0, 0, 255}, 70);
-    fillCircle(cx, cy, r, skin);
-    fillCircle(cx - r * 0.22f, cy - r * 0.34f, r * 0.55f, white, 28);
-    // cap (accent colour) with a brim
-    {
-        std::vector<SDL_Vertex> v;
-        SDL_FPoint ctr = {cx, cy - r * 0.18f};
-        const int N = 24;
-        for (int i = 0; i < N; i++) {
-            float a0 = 3.14159f + 3.14159f * i / N, a1 = 3.14159f + 3.14159f * (i + 1) / N;
-            addTri(v, ctr, {cx + (r * 1.03f) * cosf(a0), ctr.y + (r * 0.95f) * sinf(a0)}, {cx + (r * 1.03f) * cosf(a1), ctr.y + (r * 0.95f) * sinf(a1)}, C_GREEN);
-        }
-        flushTris(v);
-        roundRect(cx - r * 1.05f, cy - r * 0.24f, r * 2.1f, r * 0.16f, r * 0.08f, C_GREEND);
-        drawPiece(0, 2, cx - r * 0.26f, cy - r * 0.98f, r * 0.52f, 255, false); // knight badge on the cap
-    }
-    float ex = r * 0.36f, ey = r * 0.12f, er = r * 0.17f;
-    fillCircle(cx - ex, cy + ey, er, white);
-    fillCircle(cx + ex, cy + ey, er, white);
-    float blink = (fmodf(SDL_GetTicks() / 1000.0f, 4.0f) > 3.85f) ? 0.25f : 1.0f;
-    if (mood == 3) { fillCircle(cx - ex + er * 0.35f, cy + ey - er * 0.2f, er * 0.55f * blink, dark); fillCircle(cx + ex + er * 0.35f, cy + ey - er * 0.2f, er * 0.55f * blink, dark); }
-    else { fillCircle(cx - ex, cy + ey, er * 0.55f * blink, dark); fillCircle(cx + ex, cy + ey, er * 0.55f * blink, dark); }
-    float my = cy + r * 0.50f;
-    if (mood == 1) { // big open smile
-        std::vector<SDL_Vertex> v;
-        SDL_FPoint ctr = {cx, my - r * 0.12f};
-        for (int i = 0; i < 16; i++) {
-            float a0 = 3.14159f * i / 16, a1 = 3.14159f * (i + 1) / 16;
-            addTri(v, ctr, {cx + r * 0.32f * cosf(a0), ctr.y + r * 0.34f * sinf(a0)}, {cx + r * 0.32f * cosf(a1), ctr.y + r * 0.34f * sinf(a1)}, dark);
-        }
-        flushTris(v);
-        fillCircle(cx, my + r * 0.12f, r * 0.12f, {232, 90, 100, 255});
-    } else if (mood == 2) arcStroke(cx, my + r * 0.30f, r * 0.30f, 3.14159f * 1.15f, 3.14159f * 1.85f, r * 0.09f, dark);
-    else if (mood == 3) fillRect(cx - r * 0.14f, my - r * 0.02f, r * 0.28f, r * 0.08f, dark);
-    else arcStroke(cx, my - r * 0.2f, r * 0.34f, 0.2f * 3.14159f, 0.8f * 3.14159f, r * 0.09f, dark);
-    if (mood == 2) { // sweat drop
-        fillCircle(cx + r * 0.78f, cy - r * 0.05f, r * 0.10f, {120, 200, 255, 255});
-    }
+    cy += sinf(SDL_GetTicks() / 500.0f) * 1.5f;
+    drawPortrait(cx, cy, r, P_COACH0 + coachIdx, mood);
 }
 
 static void drawBubble(int x, int y, int w, int h, const std::string& text, TTF_Font* f = nullptr) {
@@ -2087,7 +2473,11 @@ static void drawLearn() {
 
 static SDL_Rect kindTab(int i) { return {PX + 24 + i * 164, 124, 160, 40}; }
 static SDL_Rect pzTile(int i) { return {PX + 24 + (i % 9) * 54, 178 + (i / 9) * 54, 50, 50}; }
-static SDL_Rect lsTile(int i) { return {PX + 24 + (i % 2) * 244, 134 + (i / 2) * 100, 236, 92}; }
+static int llistTop = 0;   // first visible row
+static SDL_Rect lsTile(int i) { int r = i / 2 - llistTop; if (r < 0 || r >= 7) return {-1000, -1000, 0, 0}; return {PX + 24 + (i % 2) * 244, 128 + r * 68, 236, 62}; }
+static void llistFollow() { int r = llistSel / 2; if (r < llistTop) llistTop = r; if (r >= llistTop + 7) llistTop = r - 6; }
+static SDL_Rect llUp() { return {PX + PW - 88, 90, 28, 26}; }
+static SDL_Rect llDown() { return {PX + PW - 54, 90, 28, 26}; }
 
 static void drawPlist() {
     drawPanelFrame();
@@ -2116,18 +2506,24 @@ static void drawPlist() {
 
 static void drawLlist() {
     drawPanelFrame();
-    drawText(fSml, tr(S_LESSONS), PX + 28, 96, C_DIM, 0, 260);
-    drawText(fTiny, trf(S_PROGRESS, std::to_string(lessonsDone()) + "/" + std::to_string(NLESSONS)), PX + PW - 28, 99, C_DIM, 2, 220);
+    drawText(fSml, tr(S_LESSONS), PX + 28, 96, C_DIM, 0, 200);
+    drawText(fTiny, trf(S_PROGRESS, std::to_string(lessonsDone()) + "/" + std::to_string(NLESSONS)), PX + PW - 100, 99, C_DIM, 2, 200);
+    for (int d = 0; d < 2; d++) {
+        SDL_Rect r = d ? llDown() : llUp();
+        roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 7, C_CARD2);
+        float cx = r.x + r.w / 2.f, cy = r.y + r.h / 2.f, k = d ? 1.f : -1.f;
+        std::vector<SDL_Vertex> v; addTri(v, {cx - 7, cy - 3 * k}, {cx + 7, cy - 3 * k}, {cx, cy + 4 * k}, C_DIM); flushTris(v);
+    }
     for (int i = 0; i < NLESSONS; i++) {
         SDL_Rect r = lsTile(i);
+        if (r.w == 0) continue;
         bool sel = (i == llistSel), done = lsSolved[i] != 0;
         if (sel) roundRect(r.x - 3.f, r.y - 3.f, r.w + 6.f, r.h + 6.f, 15, C_GREEN);
         roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 12, sel ? Col{62, 59, 55, 255} : C_CARD2);
-        static const int pieceOf[NLESSONS] = {4, 3, 2, 5, 6, 1, 6, 5};
-        drawPiece(0, pieceOf[i], r.x + 10.f, r.y + 10.f, 72, 255, true);
-        drawText(fTiny, trf(S_LESSON, std::to_string(i + 1)), r.x + 92, r.y + 16, C_DIM, 0, r.w - 92 - 40);
-        drawText(fSml, tr(LESSONS[i].titleStr), r.x + 92, r.y + 40, C_TEXT, 0, r.w - 92 - 40);
-        if (done) { fillCircle(r.x + r.w - 26.f, r.y + 26.f, 14, C_GREEN); drawCheck(r.x + r.w - 26.f, r.y + 26.f, 15, {255, 255, 255, 255}); }
+        drawPiece(0, lessonPiece(i), r.x + 6.f, r.y + 5.f, 52, 255, true);
+        drawText(fTiny, lessonCat(i) + "  " + std::to_string(i + 1), r.x + 64, r.y + 8, i < NLEG ? C_DIM : C_AMBER, 0, r.w - 64 - 36);
+        drawText(fSml, lessonTitle(i), r.x + 64, r.y + 30, C_TEXT, 0, r.w - 64 - 36);
+        if (done) { fillCircle(r.x + r.w - 20.f, r.y + 20.f, 11, C_GREEN); drawCheck(r.x + r.w - 20.f, r.y + 20.f, 12, {255, 255, 255, 255}); }
     }
     drawButton(btnRect[B_BACK], tr(S_BACK), I_BACK, 1);
     drawText(fTiny, std::string("D-pad   A ") + tr(S_PLAY) + "   B " + tr(S_BACK), PX + PW / 2, 678, C_DIM, 1, PW - 40);
@@ -2154,7 +2550,7 @@ static void drawPuzzle() {
     drawPanelFrame();
     std::string title;
     if (T.rush) title = tr(S_RUSH);
-    else if (T.type == TK_LESSON) title = trf(S_LESSON, std::to_string(T.id + 1)) + " - " + tr(LESSONS[T.id].titleStr);
+    else if (T.type == TK_LESSON) title = trf(S_LESSON, std::to_string(T.id + 1)) + " - " + lessonTitle(T.id);
     else if (T.daily) title = tr(S_DAILY);
     else title = std::string(tr(S_PK0 + T.kind)) + "  #" + std::to_string(T.id - kindStart[T.kind] + 1);
     drawText(fSml, title, PX + 28, 96, C_DIM, 0, PW - 56);
@@ -2236,6 +2632,8 @@ static bool learnTap(int x, int y) {
         return true;
     }
     if (screen == SCR_LLIST) {
+        if (hit(llUp(), x, y)) { llistTop = std::max(0, llistTop - 3); return true; }
+        if (hit(llDown(), x, y)) { llistTop = std::min(std::max(0, (NLESSONS + 1) / 2 - 7), llistTop + 3); return true; }
         for (int i = 0; i < NLESSONS; i++) if (hit(lsTile(i), x, y)) { llistSel = i; startLesson(i, SCR_LLIST); return true; }
         if (hit(btnRect[B_BACK], x, y)) screen = SCR_LEARN;
         return true;
@@ -2273,6 +2671,7 @@ static void learnAct(int a) {
         case A_A: startLesson(llistSel, SCR_LLIST); break;
         case A_B: screen = SCR_LEARN; break;
         }
+        llistFollow();
     }
 }
 
@@ -2283,7 +2682,7 @@ static void drawProfile() {
     drawHomeTabs(2);
     // level card
     roundRect(PX + 24, 134, PW - 48, 96, 14, C_CARD2);
-    drawFace(PX + 24 + 52, 134 + 48, 34, C_GREEN, 5);
+    drawPortrait(PX + 24 + 52, 134 + 48, 34, P_YOU, 1);
     int lv = levelOf(xp);
     drawText(fBig, trf(S_LEVEL, std::to_string(lv)), PX + 24 + 104, 134 + 12, C_TEXT, 0, 230);
     drawText(fSml, trf(S_XPF, std::to_string(xp)), PX + PW - 24 - 20, 134 + 18, C_AMBER, 2, 150);
@@ -2335,11 +2734,56 @@ static void drawMenu() {
     drawButton(btnRect[M_BLACK], tr(S_BLACK), I_BLACK, G.humanWhite ? 0 : 3);
     drawButton(btnRect[M_TWO], tr(S_TWO), I_TWO, 0);
     drawButton(btnRect[M_CLOCK], clockIdx == 0 ? std::string(tr(S_NOCLOCK)) : trf(S_MINF, std::to_string(CLOCK_MS[clockIdx] / 60000)), I_CLOCK, clockIdx ? 3 : 0, fTiny);
+    drawButton(btnRect[M_COACH], tr(S_COACHES), I_PERSON, 0, fTiny);
     drawButton(btnRect[M_SETTINGS], "", I_GEAR, 0);
     { float pu = 0.5f + 0.5f * sinf(SDL_GetTicks() / 400.0f); SDL_Rect pr = btnRect[M_PLAY]; roundRect(pr.x - 4.f, pr.y - 4.f, pr.w + 8.f, pr.h + 8.f, 14, C_GREEN, (int)(25 + 45 * pu)); }
     drawButton(btnRect[M_PLAY], tr(S_PLAY), I_PLAY, 1, fMid);
-    std::string tip = std::string("A ") + tr(S_PLAY) + "   X " + tr(S_SIDE) + "   - " + tr(S_TWO) + "   Y " + tr(S_SETTINGS) + "   ZL " + tr(S_NOCLOCK) + "   + " + tr(S_QUIT);
+    std::string tip = std::string("A ") + tr(S_PLAY) + "   X " + tr(S_SIDE) + "   - " + tr(S_TWO) + "   Y " + tr(S_SETTINGS) + "   B " + tr(S_COACHES) + "   ZL " + tr(S_NOCLOCK) + "   + " + tr(S_QUIT);
     drawText(fTiny, tip, PX + PW / 2, 678, C_DIM, 1, PW - 40);
+}
+
+static void drawCoaches() {
+    drawPanelFrame();
+    drawText(fSml, tr(S_COACHES), PX + 28, 96, C_DIM, 0, PW - 56);
+    bool ro = !strcmp(LANGS[langIdx].code, "ro");
+    for (int i = 0; i < NCOACH; i++) {
+        SDL_Rect r = coachCardRect(i);
+        bool sel = (i == coachIdx);
+        if (sel) roundRect(r.x - 3.f, r.y - 3.f, r.w + 6.f, r.h + 6.f, 15, C_GREEN);
+        roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 12, sel ? Col{62, 59, 55, 255} : C_CARD2);
+        drawPortrait(r.x + 28.f, r.y + r.h / 2.f, 20, P_COACH0 + i, sel ? 1 : 0);
+        drawText(fSml, PERSONAS[P_COACH0 + i].name, r.x + 58, r.y + 4, C_TEXT, 0, r.w - 66);
+        std::string tg = COACHES[i].tag[ro ? 1 : 0];
+        size_t dsh = tg.find("  -  ");
+        drawText(fTiny, dsh == std::string::npos ? tg : tg.substr(0, dsh), r.x + 58, r.y + 28, C_DIM, 0, r.w - 66);
+    }
+    {
+        SDL_Rect r = {PX + 24, 372, PW - 48, 70};
+        roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 12, C_CARD2);
+        float bob = sinf(SDL_GetTicks() / 500.0f) * 1.5f;
+        drawPortrait(r.x + 40.f, r.y + 35.f + bob, 28, P_COACH0 + coachIdx, 1);
+        std::string tg = COACHES[coachIdx].tag[ro ? 1 : 0];
+        size_t dsh = tg.find("  -  ");
+        drawText(fMid, PERSONAS[P_COACH0 + coachIdx].name, r.x + 84, r.y + 4, C_TEXT, 0, 150);
+        drawText(fTiny, dsh == std::string::npos ? tg : tg.substr(dsh + 5), r.x + 84 + 150, r.y + 12, C_AMBER, 0, r.w - 84 - 156);
+        std::string say = persLang() ? coachLine(coachIdx, 0) : std::string(tr(S_C_HELLO));
+        drawWrap(fTiny, "\"" + say + "\"", r.x + 84, r.y + 36, r.w - 96, C_DIM, 2);
+    }
+    drawText(fTiny, tr(S_DIFFICULTY), PX + 28, 446, C_DIM);
+    for (int i = 0; i < 7; i++) {
+        SDL_Rect r = eloChip(i);
+        bool sel = (i == coachElo);
+        roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 9, sel ? C_GREEN : C_CARD2);
+        drawText(fSml, std::to_string(BOTS[COACH_BOT[i]].elo), r.x + r.w / 2, r.y + (r.h - textH(fSml)) / 2, sel ? Col{255, 255, 255, 255} : C_DIM, 1, r.w - 6);
+    }
+    drawText(fSml, tr(S_YOUPLAY), PX + 28, 516, C_DIM, 0, 108);
+    drawButton(btnRect[M_WHITE], tr(S_WHITE), I_WHITE, G.humanWhite ? 3 : 0);
+    drawButton(btnRect[M_BLACK], tr(S_BLACK), I_BLACK, G.humanWhite ? 0 : 3);
+    drawButton(btnRect[M_TWO], tr(S_BACK), I_BACK, 0, fTiny);
+    drawButton(btnRect[M_CLOCK], clockIdx == 0 ? std::string(tr(S_NOCLOCK)) : trf(S_MINF, std::to_string(CLOCK_MS[clockIdx] / 60000)), I_CLOCK, clockIdx ? 3 : 0, fTiny);
+    { float pu = 0.5f + 0.5f * sinf(SDL_GetTicks() / 400.0f); SDL_Rect pr = btnRect[M_PLAY]; roundRect(pr.x - 4.f, pr.y - 4.f, pr.w + 8.f, pr.h + 8.f, 14, C_GREEN, (int)(25 + 45 * pu)); }
+    drawButton(btnRect[M_PLAY], trf(S_PLAYVS, PERSONAS[P_COACH0 + coachIdx].name), I_PLAY, 1, fMid);
+    drawText(fTiny, std::string("A ") + tr(S_PLAY) + "   X " + tr(S_SIDE) + "   B " + tr(S_BACK) + "   L/R " + tr(S_DIFFICULTY) + "   ZL " + tr(S_NOCLOCK), PX + PW / 2, 678, C_DIM, 1, PW - 40);
 }
 
 // ------------------------------------------------------------------ settings (same layout, board shows the theme live)
@@ -2383,6 +2827,15 @@ static void drawSettings() {
             drawText(fSml, tr(S_TH0 + i), r.x + 78, r.y + (r.h - textH(fSml)) / 2, C_TEXT, 0, r.w - 78 - 40);
             fillCircle(r.x + r.w - 20.f, r.y + r.h / 2.f, 8, t.accent);
         }
+        drawText(fTiny, std::string(tr(S_PIECES)) + ":  " + PT_NAMES[pieceTheme], PX + 28, 545, C_DIM, 0, PW - 56);
+        for (int i = 0; i < NPT; i++) {
+            SDL_Rect r = pieceChip(i);
+            bool sel = (i == pieceTheme);
+            if (sel) roundRect(r.x - 3.f, r.y - 3.f, r.w + 6.f, r.h + 6.f, 12, cur_t.accent);
+            roundRect((float)r.x, (float)r.y, (float)r.w, (float)r.h, 10, sel ? Col{62, 59, 55, 255} : C_CARD2);
+            drawPieceT(i, 0, 2, r.x + 2.f, r.y + 5.f, 30, 255, false);
+            drawPieceT(i, 1, 2, r.x + 31.f, r.y + 5.f, 30, 255, false);
+        }
     } else {
         for (int i = 0; i < NLANGS; i++) {
             SDL_Rect r = langRect(i);
@@ -2396,18 +2849,20 @@ static void drawSettings() {
         }
     }
     drawButton(btnRect[B_BACK], tr(S_BACK), I_BACK, 1);
-    drawText(fTiny, "D-pad    A / B " + std::string(tr(S_BACK)) + "    ZR " + tr(S_BOARDSTYLE), PX + PW / 2, 678, C_DIM, 1, PW - 40);
+    drawText(fTiny, "D-pad    A / B " + std::string(tr(S_BACK)) + "    ZR " + tr(S_BOARDSTYLE) + "    X " + tr(S_PIECES), PX + PW / 2, 678, C_DIM, 1, PW - 40);
 }
 
 static void drawHome() {
     showCursor = false;
-    bool bars = (screen == SCR_MENU || screen == SCR_SETTINGS);
-    if (bars) botIdx = menuSel;     // top player bar previews the selected bot
+    bool bars = (screen == SCR_MENU || screen == SCR_SETTINGS || screen == SCR_COACHES);
+    if (screen == SCR_COACHES) botIdx = COACH_BOT[coachElo];
+    else if (bars) botIdx = menuSel;     // top player bar previews the selected bot
     drawBoard();
     if (bars) drawPlayerBars();
     switch (screen) {
     case SCR_MENU: drawMenu(); break;
     case SCR_SETTINGS: drawSettings(); break;
+    case SCR_COACHES: drawCoaches(); break;
     case SCR_LEARN: drawLearn(); break;
     case SCR_PROFILE: drawProfile(); break;
     case SCR_PLIST: drawPlist(); break;
@@ -2422,17 +2877,73 @@ static void renderScene() {
     drawBoard();
     drawPlayerBars();
     drawPanel();
-    if (G.result != 0) drawGameOver();
+    if (G.result != 0 && !reviewing) drawGameOver();
     if (promoOpen) drawPromoDialog();
 }
 
+static void drawSplash() {
+    if (!splashActive()) { splashOn = false; return; }
+    float t = (SDL_GetTicks() - splashT0) / 1000.0f;
+    float fade = t > 2.7f ? std::max(0.f, 1 - (t - 2.7f) / 0.7f) : 1.f;
+    int A = (int)(255 * fade);
+    fillRect(0, 0, W, H, {12, 11, 10, 255}, A);
+    gradRect(0, 0, W, H, {C_GREEND.r, C_GREEND.g, C_GREEND.b, (Uint8)(90 * fade)}, {0, 0, 0, 0});
+    float cx = W / 2.0f, cy = H / 2.0f - 50;
+    rays(cx, cy, 700, 18, t * 0.3f, C_GREEN, (int)(60 * fade));
+    glowDot(cx, cy, 260, C_GREEN, (int)(120 * fade));
+    float k = std::min(1.0f, t / 0.9f); float u = k - 1; float e = 1 + 2.4f * u * u * u + 1.4f * u * u;
+    float sz = 250 * e;
+    drawPiece(0, 2, cx - sz / 2, cy - sz / 2 - 6 * sinf(t * 2), sz, A, true);
+    ringCircle(cx, cy, 170 + 14 * sinf(t * 3), 3, C_GREEN, (int)(150 * fade));
+    std::string title = "CHESS NX";
+    int tw = textW(fTitle, title), x0 = (int)(cx - tw / 2);
+    int adv = 0;
+    for (size_t i = 0; i < title.size(); i++) {
+        float st = 0.7f + i * 0.07f; if (t < st) { adv += textW(fTitle, std::string(1, title[i])) ; continue; }
+        float kk = std::min(1.0f, (t - st) / 0.25f);
+        drawText(fTitle, std::string(1, title[i]), x0 + adv, (int)(cy + 150 - (1 - kk) * 30), i >= 6 ? C_GREEN : C_TEXT);
+        adv += textW(fTitle, std::string(1, title[i]));
+    }
+    if (t > 1.5f) {
+        drawText(fMid, "Made by OviC", (int)cx, (int)(cy + 216), C_AMBER, 1);
+        sparkle(cx - 118, cy + 230, 8 + 3 * sinf(t * 6), C_AMBER, 200); sparkle(cx + 118, cy + 230, 8 + 3 * cosf(t * 6), C_AMBER, 200);
+    }
+    for (int i = 0; i < 24; i++) { float a = i * 2.399f + t * 0.4f, r = 150 + (i * 37) % 260; sparkle(cx + r * cosf(a), cy + r * 0.7f * sinf(a), 3 + (i % 4), i % 2 ? C_GREEN : Col{255, 255, 255, 255}, (int)(150 * fade * (0.5f + 0.5f * sinf(t * 4 + i)))); }
+    drawText(fTiny, "A / touch", (int)cx, H - 36, C_DIM, 1);
+}
+
+static Screen lastScr = SCR_MENU; static Uint32 transT0 = 0;
 static void render() {
     gradRect(0, 0, W, H, {56, 53, 49, 255}, {32, 30, 28, 255});
     drawBackground();
+    Uint32 now = SDL_GetTicks();
+    SDL_Rect vp = {0, 0, W, H};
+    if (fxOn && shakeAmp > 0) {
+        float tt = (now - shakeT0) / 380.0f;
+        if (tt < 1) { float kk = (1 - tt) * (1 - tt) * shakeAmp; vp.x = (int)(sinf(now * 0.09f) * kk); vp.y = (int)(cosf(now * 0.12f) * kk); } else shakeAmp = 0;
+    }
+    SDL_RenderSetViewport(R, &vp);
     renderScene();
+    SDL_RenderSetViewport(R, nullptr);
     if (fxOn) updateParticles();
+    drawRings();
     drawParticles();
+    if (fxOn && flashMax > 0) {
+        float ft = (now - flashT0) / 1000.0f / flashLen;
+        if (ft < 1) fillRect(0, 0, W, H, flashC, (int)(flashMax * (1 - ft) * (1 - ft))); else flashMax = 0;
+    }
+    if (screen != lastScr) { lastScr = screen; transT0 = now; }
+    float tk = (now - transT0) / 420.0f;
+    if (fxOn && tk < 1 && transT0) {
+        fillRect(0, 0, W, H, {16, 15, 14, 255}, (int)(170 * (1 - tk) * (1 - tk)));
+        float sx = -260 + (W + 520) * tk;
+        SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_ADD);
+        gradRectH(sx - 220, 0, 220, (float)H, {C_GREEN.r, C_GREEN.g, C_GREEN.b, 0}, {C_GREEN.r, C_GREEN.g, C_GREEN.b, 70});
+        gradRectH(sx, 0, 90, (float)H, {C_GREEN.r, C_GREEN.g, C_GREEN.b, 70}, {C_GREEN.r, C_GREEN.g, C_GREEN.b, 0});
+        SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
+    }
     drawToast();
+    drawSplash();
 }
 
 // ------------------------------------------------------------------ main
@@ -2451,7 +2962,8 @@ int main(int argc, char** argv) {
     const char* shotPath = nullptr;
     std::vector<std::string> playList, forceList, selectList;
     int shotBot = -1, shotTheme = -1, shotLang = -1, shotOrient = -1;
-    int shotPuzzle = -1, shotLesson = -1; bool shotVerify = false, shotLearn = false, shotPlist = false, shotLlist = false, shotDaily = false, shotSolve = false, shotWrong = false;
+    int shotReview = -1; int shotPuzzle = -1, shotLesson = -1; bool shotVerify = false, shotLearn = false, shotPlist = false, shotLlist = false, shotDaily = false, shotSolve = false, shotWrong = false;
+    int shotSplash = -1; bool shotSheet = false, shotCoachScreen = false, shotCoachGame = false, shotDragHold = false; int shotPT = -1, shotCoach = -1, shotCoachElo = -1; std::string shotDrag;
     bool shotTimeout = false, shotQTest = false, shotFx = false, shotProfile = false, shotRush = false, shotOptTab = false; int shotClock = -1;
     bool shotLangTab = false, shotBlack = false, shotMenu = false, shotSettings = false, shotTwo = false;
     for (int i = 1; i < argc; i++) {
@@ -2469,9 +2981,19 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--two")) shotTwo = true;
         else if (!strcmp(argv[i], "--langtab")) shotLangTab = true;
         else if (!strcmp(argv[i], "--verify")) shotVerify = true;
+        else if (!strcmp(argv[i], "--review") && i + 1 < argc) shotReview = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--fx")) shotFx = true;
+        else if (!strcmp(argv[i], "--splash") && i + 1 < argc) shotSplash = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--qtest")) shotQTest = true;
         else if (!strcmp(argv[i], "--timeout")) shotTimeout = true;
+        else if (!strcmp(argv[i], "--coachscreen")) shotCoachScreen = true;
+        else if (!strcmp(argv[i], "--sheet")) shotSheet = true;
+        else if (!strcmp(argv[i], "--coachgame")) shotCoachGame = true;
+        else if (!strcmp(argv[i], "--coach") && i + 1 < argc) shotCoach = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--coachelo") && i + 1 < argc) shotCoachElo = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--pt") && i + 1 < argc) shotPT = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--drag") && i + 1 < argc) shotDrag = argv[++i];
+        else if (!strcmp(argv[i], "--draghold")) shotDragHold = true;
         else if (!strcmp(argv[i], "--clock") && i + 1 < argc) shotClock = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--profile")) shotProfile = true;
         else if (!strcmp(argv[i], "--rush")) shotRush = true;
@@ -2486,7 +3008,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--lesson") && i + 1 < argc) shotLesson = atoi(argv[++i]);
     }
     (void)shotPath; (void)playList; (void)forceList; (void)selectList; (void)shotBot; (void)shotTheme; (void)shotLang;
-    (void)shotOrient; (void)shotLangTab; (void)shotPuzzle; (void)shotLesson; (void)shotLearn; (void)shotVerify; (void)shotFx; (void)shotQTest; (void)shotTimeout; (void)shotProfile; (void)shotRush; (void)shotOptTab; (void)shotClock; (void)shotPlist; (void)shotLlist; (void)shotDaily; (void)shotSolve; (void)shotWrong; (void)shotBlack; (void)shotMenu; (void)shotSettings; (void)shotTwo;
+    (void)shotOrient; (void)shotLangTab; (void)shotPuzzle; (void)shotLesson; (void)shotLearn; (void)shotVerify; (void)shotReview; (void)shotFx; (void)shotQTest; (void)shotTimeout; (void)shotCoachScreen; (void)shotSheet; (void)shotSplash; (void)shotCoachGame; (void)shotDragHold; (void)shotPT; (void)shotCoach; (void)shotCoachElo; (void)shotProfile; (void)shotRush; (void)shotOptTab; (void)shotClock; (void)shotPlist; (void)shotLlist; (void)shotDaily; (void)shotSolve; (void)shotWrong; (void)shotBlack; (void)shotMenu; (void)shotSettings; (void)shotTwo;
     noSave = (shotPath != nullptr);
     fxOn = (shotPath == nullptr) || shotFx;
 
@@ -2511,6 +3033,7 @@ int main(int argc, char** argv) {
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
     TTF_Init();
     if (fxOn) initAudio();
+    if (shotPath == nullptr) splashStart();
     pzSolved.assign(NPUZZLES, 0);
     lsSolved.assign(NLESSONS, 0);
     for (int k = 0; k < 4; k++) kindStart[k] = NPUZZLES;
@@ -2524,6 +3047,7 @@ int main(int argc, char** argv) {
         applyLanguage(l);
     }
     buildPieces();
+    for (int pi = 0; pi < (int)(sizeof PERSONAS / sizeof PERSONAS[0]); pi++) for (int md = 0; md < NPERSONA_MOODS; md++) portraitTex[pi][md] = bakePortrait(PERSONAS[pi], md);
     layoutButtons();
     newGame();
 
@@ -2542,18 +3066,35 @@ int main(int argc, char** argv) {
                 {"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -", "d1h5", 0, 3},
                 {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -", "f2f3", 1, 4},
                 {"4k3/8/8/8/8/8/4q3/R3K3 w - -", "a1a8", 3, 5},
+                {"4k3/8/8/8/3p4/8/8/2Q1K3 w - -", "c1c3", 3, 5},
+                {"6k1/5ppp/8/8/8/8/8/R3K3 w - -", "e1d1", 3, 5},
+                {"4k3/8/8/3q4/8/8/8/3RK3 w - -", "e1f1", 3, 5},
             };
             int bad = 0;
             for (auto& t : tests) {
                 Pos p; fenToPos(t.fen, p);
                 Move m = parseUci(p, t.mv); int q, loss;
-                analyzeMove(p, m, q, loss);
+                AnRes ar = analyzeFull(p, m); q = ar.q; loss = ar.loss;
+                printf("  reason=%d arg=%d better=%s | %s\n", ar.rsn, ar.rarg, ar.better.c_str(), reasonText(ar.rsn, ar.rarg, ar.better).c_str());
                 bool ok = q >= t.expectLo && q <= t.expectHi;
                 printf("%-8s q=%d loss=%d %s\n", t.mv, q, loss, ok ? "ok" : "UNEXPECTED"); if (!ok) bad++;
             }
             return bad ? 1 : 0;
         }
         if (shotClock >= 0) { clockIdx = shotClock; newGame(); }
+        if (shotPT >= 0) pieceTheme = shotPT % NPT;
+        if (shotCoach >= 0) coachIdx = shotCoach % NCOACH;
+        if (shotCoachElo >= 0) coachElo = shotCoachElo % 7;
+        if (shotSplash >= 0) { fxOn = true; splashOn = true; splashT0 = SDL_GetTicks() - shotSplash; render(); saveShot(shotPath); return 0; }
+        if (shotSheet) {
+            gradRect(0, 0, W, H, {56, 53, 49, 255}, {32, 30, 28, 255});
+            for (int i = 0; i < 20; i++) drawPortrait(70 + (i % 10) * 125.f, 70 + (i / 10) * 135.f, 58, i, 0);
+            for (int m = 0; m < 5; m++) { drawPortrait(70 + m * 125.f, 340 + 0.f, 58, 13 + 0, m); drawPortrait(700 + m * 125.f, 340.f, 58, 17, m); }
+            for (int m = 0; m < 5; m++) { drawPortrait(70 + m * 125.f, 470.f, 58, 15, m); drawPortrait(700 + m * 125.f, 470.f, 58, 19, m); }
+            for (int i = 0; i < 12; i++) drawPortrait(50 + i * 52.f, 600.f, 22, i, 0);
+            for (int i = 0; i < 8; i++) drawPortrait(700 + i * 52.f, 600.f, 22, 12 + i, 0);
+            saveShot(shotPath); return 0; }
+        if (shotCoachScreen) { screen = SCR_COACHES; render(); saveShot(shotPath); printf("saved coach screen\n"); return 0; }
         if (shotProfile) { xp = 235; stPlayed = 14; stWon = 9; stLost = 3; stDrawn = 2; achMask = 0b1000100111; screen = SCR_PROFILE; render(); saveShot(shotPath); printf("saved profile\n"); return 0; }
         if (shotRush) { startRush(); rushBest = 12; T.score = 4; T.lives = 2; render(); saveShot(shotPath); printf("saved rush\n"); return 0; }
         if (shotMenu) { render(); saveShot(shotPath); printf("saved menu %s\n", shotPath); return 0; }
@@ -2602,6 +3143,7 @@ int main(int argc, char** argv) {
         }
         screen = SCR_GAME;
         if (shotTwo) { G.two = true; newGame(); }
+        if (shotCoachGame) { G.coachGame = true; if (shotBot < 0) botIdx = COACH_BOT[coachElo]; newGame(); }
         if (shotBlack) { G.humanWhite = false; newGame(); }
         for (auto& u : forceList) { // apply moves directly for both sides (testing only)
             int f = uciSq(u, 0), t = uciSq(u, 2);
@@ -2620,8 +3162,25 @@ int main(int argc, char** argv) {
             printf("after %s: bot replied %s (%u ms)\n", u.c_str(), G.san.empty() ? "-" : G.san.back().c_str(), SDL_GetTicks() - t0);
         }
         anim.on = false;
+        if (shotDrag.size() >= 4) {
+            SDL_Rect a = sqRect(uciSq(shotDrag, 0)), b = sqRect(uciSq(shotDrag, 2));
+            pointerDown(a.x + SQ / 2, a.y + SQ / 2);
+            pointerMove(a.x + SQ / 2 + 20, a.y + SQ / 2 - 20);
+            if (shotDragHold) pointerMove(b.x + SQ / 2 + 10, b.y + SQ / 2 + 14);
+            else { pointerMove(b.x + SQ / 2, b.y + SQ / 2); pointerUp(b.x + SQ / 2, b.y + SQ / 2); }
+            Uint32 t0 = SDL_GetTicks();
+            while (!shotDragHold && (botTurn() || J.active) && SDL_GetTicks() - t0 < 120000) { updateJobs(); SDL_Delay(5); }
+            printf("drag %s -> plies=%d last=%s\n", shotDrag.c_str(), (int)G.san.size(), G.san.empty() ? "-" : G.san.back().c_str());
+        }
         for (auto& u : selectList) { boardSelect(uciSq(u, 0)); if (u.size() >= 4) boardSelect(uciSq(u, 2)); }
         if (playList.empty() && forceList.empty() && selectList.empty() && !shotBlack && !shotTwo) { requestHint(); while (J.active) { updateJobs(); SDL_Delay(5); } }
+        if (shotReview >= 0) {
+            SDL_Rect b = revBtnRect(); onTap(b.x + b.w / 2, b.y + b.h / 2);
+            int last = (int)G.mv.size() - 1; while (((last % 2 == 0) != G.humanWhite)) last--;
+            while (!revReady(last)) SDL_Delay(5);
+            for (int k = 0; k < shotReview; k++) revStep(1);
+            for (int i = 0; i < (int)G.mv.size(); i++) if (revReady(i)) printf("ply %d q=%d loss=%d rsn=%d\n", i, rev[i].q, rev[i].loss, rev[i].rsn);
+        }
         render();
         saveShot(shotPath);
         printf("saved %s, plies=%d result=%d promoOpen=%d\n", shotPath, (int)G.san.size(), G.result, (int)promoOpen);
@@ -2637,11 +3196,23 @@ int main(int argc, char** argv) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) running = false;
-            else if (e.type == SDL_FINGERDOWN) onTap((int)(e.tfinger.x * W), (int)(e.tfinger.y * H));
+            else if (e.type == SDL_FINGERDOWN) pointerDown((int)(e.tfinger.x * W), (int)(e.tfinger.y * H));
+            else if (e.type == SDL_FINGERMOTION) pointerMove((int)(e.tfinger.x * W), (int)(e.tfinger.y * H));
+            else if (e.type == SDL_FINGERUP) pointerUp((int)(e.tfinger.x * W), (int)(e.tfinger.y * H));
+            else if (e.type == SDL_MOUSEMOTION && e.motion.which != SDL_TOUCH_MOUSEID) {
+                float fx, fy;
+                SDL_RenderWindowToLogical(R, e.motion.x, e.motion.y, &fx, &fy);
+                pointerMove((int)fx, (int)fy);
+            }
+            else if (e.type == SDL_MOUSEBUTTONUP && e.button.which != SDL_TOUCH_MOUSEID) {
+                float fx, fy;
+                SDL_RenderWindowToLogical(R, e.button.x, e.button.y, &fx, &fy);
+                pointerUp((int)fx, (int)fy);
+            }
             else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.which != SDL_TOUCH_MOUSEID) {
                 float fx, fy;
                 SDL_RenderWindowToLogical(R, e.button.x, e.button.y, &fx, &fy);
-                onTap((int)fx, (int)fy);
+                pointerDown((int)fx, (int)fy);
             }
 #ifndef __SWITCH__
             else if (e.type == SDL_KEYDOWN) {
