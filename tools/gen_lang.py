@@ -61,7 +61,7 @@ Rook
 Bishop
 Knight
 Tap New or Bots (or press - / ZL)
-HOMEBREW EDITION
+Made by OviC
 White to move
 Black to move
 White wins
@@ -146,7 +146,7 @@ Turn
 Nebun
 Cal
 Atinge Nou sau Roboți (sau apasă - / ZL)
-EDIȚIE HOMEBREW
+Made by OviC
 Albul la mutare
 Negrul la mutare
 Albul câștigă
@@ -231,7 +231,7 @@ Torre
 Alfil
 Caballo
 Toca Nueva o Rivales (o pulsa - / ZL)
-EDICIÓN HOMEBREW
+Made by OviC
 Juegan blancas
 Juegan negras
 Ganan las blancas
@@ -316,7 +316,7 @@ Tour
 Fou
 Cavalier
 Touche Nouveau ou Bots (ou appuie sur - / ZL)
-ÉDITION HOMEBREW
+Made by OviC
 Aux blancs de jouer
 Aux noirs de jouer
 Les blancs gagnent
@@ -401,7 +401,7 @@ Turm
 Läufer
 Springer
 Tippe auf Neu oder Gegner (oder drücke - / ZL)
-HOMEBREW-EDITION
+Made by OviC
 Weiß ist am Zug
 Schwarz ist am Zug
 Weiß gewinnt
@@ -486,7 +486,7 @@ Torre
 Bispo
 Cavalo
 Toque em Novo ou Bots (ou aperte - / ZL)
-EDIÇÃO HOMEBREW
+Made by OviC
 Vez das brancas
 Vez das pretas
 Brancas vencem
@@ -571,7 +571,7 @@ Torre
 Alfiere
 Cavallo
 Tocca Nuova o Bot (o premi - / ZL)
-EDIZIONE HOMEBREW
+Made by OviC
 Muove il Bianco
 Muove il Nero
 Vince il Bianco
@@ -656,7 +656,7 @@ LANGS.append(("ru", "Русский", 0, L("""
 Слон
 Конь
 Нажми «Заново» или «Боты» (или - / ZL)
-HOMEBREW-ВЕРСИЯ
+Made by OviC
 Ход белых
 Ход чёрных
 Белые победили
@@ -741,7 +741,7 @@ Kale
 Fil
 At
 Yeni veya Botlar'a dokun (ya da - / ZL bas)
-HOMEBREW SÜRÜMÜ
+Made by OviC
 Sıra beyazda
 Sıra siyahta
 Beyaz kazandı
@@ -826,7 +826,7 @@ Benteng
 Gajah
 Kuda
 Ketuk Baru atau Bot (atau tekan - / ZL)
-EDISI HOMEBREW
+Made by OviC
 Giliran Putih
 Giliran Hitam
 Putih menang
@@ -911,7 +911,7 @@ LANGS.append(("zh", "中文", 2, L("""
 象
 马
 点击“新局”或“对手”（或按 - / ZL）
-自制版
+Made by OviC
 白方走棋
 黑方走棋
 白方获胜
@@ -996,7 +996,7 @@ LANGS.append(("ja", "日本語", 1, L("""
 ビショップ
 ナイト
 「新規」か「相手」をタップ（または - / ZL）
-HOMEBREW版
+Made by OviC
 白の番
 黒の番
 白の勝ち
@@ -1081,7 +1081,7 @@ LANGS.append(("ko", "한국어", 3, L("""
 비숍
 나이트
 새 게임 또는 상대를 누르세요 (또는 - / ZL)
-홈브루 에디션
+Made by OviC
 백 차례
 흑 차례
 백 승리
@@ -1124,8 +1124,10 @@ Switch 한 대로 마주 보고 대국
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from lang_extra import KEYS2, EXTRA, KEYS3, EXTRA3
-KEYS = KEYS + KEYS2 + KEYS3
-LANGS = [(c, n, f, v + EXTRA[c] + EXTRA3[c]) for (c, n, f, v) in LANGS]
+from lang_extra4 import KEYS4, EXTRA4
+from lang_extra5 import KEYS5, EXTRA5
+KEYS = KEYS + KEYS2 + KEYS3 + KEYS4 + KEYS5
+LANGS = [(c, n, f, v + EXTRA[c] + EXTRA3[c] + EXTRA4[c] + EXTRA5[c]) for (c, n, f, v) in LANGS]
 
 def cstr(s):
     return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
