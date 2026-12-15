@@ -1,4 +1,4 @@
-// Chess NX V4 - chess.com-style chess for homebrew Switch (.nro)
+// ChessSwitch - chess.com-style chess for homebrew Switch (.nro)
 // libnx + SDL2 + SDL2_ttf. Also builds on PC (without __SWITCH__) for testing.
 // Piece art: Lichess "cburnett" set by Colin M.L. Burnett (GPLv2+).
 // UI font: DejaVu Sans subset (embedded); CJK languages use the Switch shared system fonts.
@@ -1907,7 +1907,7 @@ static void drawPanelFrame() {
     softShadow(PX, 24, PW, 672, 16, 5);
     roundRect(PX, 24, PW, 672, 16, C_CARD);
     drawPiece(0, 2, PX + 22, 32, 50, 255, true);
-    drawText(fBig, "CHESS NX", PX + 80, 40, C_TEXT);
+    drawText(fBig, "CHESSSWITCH", PX + 80, 40, C_TEXT);
     drawText(fTiny, tr(S_HOMEBREW), PX + PW - 28, 54, C_DIM, 2, 200);
     fillRect(PX + 28, 88, PW - 56, 1, C_LINE);
     gradRect((float)PX + 28, 87, 120.f, 3, C_GREEN, {C_GREEN.r, C_GREEN.g, C_GREEN.b, 0});
@@ -2895,13 +2895,13 @@ static void drawSplash() {
     float sz = 250 * e;
     drawPiece(0, 2, cx - sz / 2, cy - sz / 2 - 6 * sinf(t * 2), sz, A, true);
     ringCircle(cx, cy, 170 + 14 * sinf(t * 3), 3, C_GREEN, (int)(150 * fade));
-    std::string title = "CHESS NX";
+    std::string title = "CHESSSWITCH";
     int tw = textW(fTitle, title), x0 = (int)(cx - tw / 2);
     int adv = 0;
     for (size_t i = 0; i < title.size(); i++) {
         float st = 0.7f + i * 0.07f; if (t < st) { adv += textW(fTitle, std::string(1, title[i])) ; continue; }
         float kk = std::min(1.0f, (t - st) / 0.25f);
-        drawText(fTitle, std::string(1, title[i]), x0 + adv, (int)(cy + 150 - (1 - kk) * 30), i >= 6 ? C_GREEN : C_TEXT);
+        drawText(fTitle, std::string(1, title[i]), x0 + adv, (int)(cy + 150 - (1 - kk) * 30), i >= 5 ? C_GREEN : C_TEXT);
         adv += textW(fTitle, std::string(1, title[i]));
     }
     if (t > 1.5f) {
@@ -3021,7 +3021,7 @@ int main(int argc, char** argv) {
 #endif
     if (SDL_Init(SDL_INIT_VIDEO) < 0) { SDL_Log("SDL_Init: %s", SDL_GetError()); return 1; }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
-    SDL_Window* win = SDL_CreateWindow("Chess NX", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, 0);
+    SDL_Window* win = SDL_CreateWindow("ChessSwitch", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, 0);
     if (!win) { SDL_Log("SDL_CreateWindow: %s", SDL_GetError()); return 1; }
     Uint32 rflags = SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC;
 #ifndef __SWITCH__
