@@ -37,14 +37,14 @@ include $(DEVKITPRO)/libnx/switch_rules
 #   of a homebrew executable (.nro). This is intended to be used for sysmodules.
 #   NACP building is skipped as well.
 #---------------------------------------------------------------------------------
-TARGET		:=	chessnx
+TARGET		:=	chessswitch
 BUILD		:=	build
 SOURCES		:=	source
 DATA		:=	data
 INCLUDES	:=	include
 ROMFS		:=
 
-APP_TITLE   := Chess NX
+APP_TITLE   := ChessSwitch
 APP_AUTHOR  := OviC
 
 #---------------------------------------------------------------------------------

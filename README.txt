@@ -1,4 +1,4 @@
-CHESS NX V8
+CHESSSWITCH V8 (formerly Chess NX)
 - 21 new lessons (29 total): tactics, checkmate patterns, openings, endgame. List scrolls (arrows / D-pad).
 - Combo popup removed.
 - No live move ratings or coach face in bot games. Coach appears only in games vs a coach (no ratings live).
@@ -18,7 +18,7 @@ CHESS NX  -  V7  (maximum cool pass)
 CHESS NX  -  V6  (homebrew Nintendo Switch, libnx + SDL2)
 
 BUILD: upload all files into your GitHub repo (same as before). GitHub Actions
-builds chessnx.nro -> download it from the Actions artifact, put it in sd:/switch/.
+builds chessswitch.nro -> download it from the Actions artifact, put it in sd:/switch/.
 
 NEW IN V6
 - UI font is now Inter (free lookalike of Apple's SF Pro; SF Pro itself can't be redistributed).
