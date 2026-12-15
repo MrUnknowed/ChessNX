@@ -19,5 +19,5 @@ jobs:
       - name: Upload the .nro
         uses: actions/upload-artifact@v4
         with:
-          name: chessnx-nro
-          path: chessnx.nro
+          name: chessswitch-nro
+          path: chessswitch.nro
